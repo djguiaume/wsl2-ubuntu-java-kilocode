@@ -39,8 +39,13 @@ unchanged (`.../.github/workflows/release.yml@refs/tags/vX.Y.Z`), so the verific
    git push origin "v$(cat VERSION)"
    ```
 
+   Without a computer: on github.com open **Releases** > **Draft a new release**, type the tag
+   `v<VERSION>` (choose "Create new tag on publish"), target `main`, tick **Set as a pre-release**
+   for `0.x`, and **Publish release**. The workflow then attaches the assets to that release and
+   replaces its notes.
+
 3. `release.yml` checks the tag against `VERSION` and that the commit is on `main`, then builds
-   everything without cache (`build.yml` with `release: true`, `no-cache: true`).
+   everything (`build.yml` with `release: true`).
 4. When the build is green, the `publish` job waits for approval. The reviewer opens the run
    (Actions tab, or the e-mail notification), checks that the tag, the commit and the build
    results are the expected ones, and clicks **Review deployments**, ticks `release`, **Approve and
