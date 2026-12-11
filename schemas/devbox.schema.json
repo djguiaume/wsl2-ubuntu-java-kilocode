@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "devbox.schema.json",
+  "title": "DevBox installer configuration (config/devbox.json)",
+  "description": "Read by Install-DevBox.ps1 on Windows and by 'devbox apply-config' inside the distro. See config-templates/README.md for every key.",
+  "type": "object",
+  "required": ["distro"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "distro": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Base name of the WSL distribution.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$"
+        },
+        "versionedName": {
+          "type": "boolean",
+          "description": "Register the distribution as <name>-<version> so that upgrades are installed side by side.",
+          "default": true
+        },
+        "installDir": {
+          "type": "string",
+          "description": "Parent folder of the virtual disk; environment variables such as %LOCALAPPDATA% are expanded.",
+          "minLength": 3,
+          "default": "%LOCALAPPDATA%\\DevBox"
+        }
+      }
+    },
+    "user": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Linux default user. Empty: derived from the Windows user name.",
+          "pattern": "^([a-z_][a-z0-9_-]{0,31})?$"
+        }
+      }
+    },
+    "proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": { "type": "string", "pattern": "^(https?://.+)?$" },
+        "https": { "type": "string", "pattern": "^(https?://.+)?$" },
+        "noProxy": { "type": "string" }
+      }
+    },
+    "wslconfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manage": { "type": "boolean", "default": true },
+        "networkingMode": { "type": "string", "enum": ["mirrored", "nat", "none", "virtioproxy"], "default": "mirrored" },
+        "dnsTunneling": { "type": "boolean", "default": true },
+        "autoProxy": { "type": "boolean", "default": true },
+        "guiApplications": { "type": "boolean", "enum": [false], "default": false }
+      }
+    },
+    "llm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiKeySecretName": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "default": "llm-api-key" },
+        "apiKeyEnvVar": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$", "default": "DEVBOX_LLM_API_KEY" },
+        "promptForApiKey": { "type": "boolean", "default": true }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requireSignature": { "type": "boolean", "default": false },
+        "certificateIdentityRegexp": { "type": "string", "minLength": 1 },
+        "certificateOidcIssuer": { "type": "string", "pattern": "^https://" },
+        "trustedRoot": { "type": "string" },
+        "offline": { "type": "boolean", "default": false }
+      }
+    },
+    "selftest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}
