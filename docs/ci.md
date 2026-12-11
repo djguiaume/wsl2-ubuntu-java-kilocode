@@ -1,0 +1,209 @@
+# Continuous integration and supply chain
+
+All images are built only by GitHub Actions, from the `make` targets described in
+[architecture.md](architecture.md). This page lists every workflow, what triggers it, what
+runs where, and which artifacts it produces. Signing and verification are described in
+[signing.md](signing.md); the vulnerability allowlist review process in
+[../security/README.md](../security/README.md).
+
+## Overview
+
+| Workflow | Trigger | Runs on | Purpose |
+|----------|---------|---------|---------|
+| `build.yml` | push (all branches), pull request, manual, `workflow_call` from `release.yml` | ubuntu-latest, windows-latest | Build, test, SBOM, vulnerability gate, bundle secret scan, Windows smoke test, installer Pester tests |
+| `lint.yml` | push (all branches), pull request, manual | ubuntu-latest | actionlint, shellcheck, PSScriptAnalyzer, gitleaks, allowlist check |
+| `release.yml` | tag `vX.Y.Z` | ubuntu-latest (+ `build.yml`) | Tag/VERSION check, build, sign, provenance, push to ghcr.io, GitHub release |
+| `rescan.yml` | weekly (Monday 05:23 UTC), manual | ubuntu-latest | Rescan the latest release with a fresh vulnerability database, open/update a `security` issue |
+
+Common rules:
+
+- Every third-party action is pinned by full commit SHA with a `# vX.Y.Z` comment.
+  Update them together (SHA and comment), for example with Dependabot or by hand with
+  `git ls-remote --tags https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'`.
+- CLI tools (Trivy, Syft, Grype, gitleaks, shellcheck, actionlint) are not installed through
+  actions: `ci/install-tools.sh` downloads the versions pinned in `ci/tools.env` and checks their
+  SHA-256 before use. PowerShell modules (Pester, PSScriptAnalyzer) are installed by exact version.
+- `permissions: {}` at workflow level; each job asks only for what it needs.
+- Checkouts use `persist-credentials: false`.
+- Concurrency: a newer push to the same branch or PR cancels the running `build`/`lint`
+  (never on `main` and never for a release build). Releases and rescans never cancel.
+
+## build.yml
+
+### Job `build` (ubuntu-latest, `contents: read`)
+
+1. Reads `VERSION` (must be semver) and sets `SOURCE_DATE_EPOCH` to the commit time.
+2. Frees disk space (`ci/free-disk.sh`: removes preinstalled SDKs, the image needs several GB).
+3. Checks the allowlists (`ci/allowlist.py check`), installs the pinned scanners.
+4. Sets up Docker Buildx (docker-container driver) and exposes the Actions cache to it, so
+   the `make` targets can use `type=gha` cache.
+5. Runs `make packages`, `make oci`, `make wsl`, `make test`, `make bundle`, each with
+   `BUILDX_FLAGS` (cache import/export per target, OCI labels, `--metadata-file`).
+6. Records the build inputs (`ci/record-build-inputs.sh`).
+7. Uploads the artifacts, then scans the bundle for secrets, extracts the `.wsl`
+   root filesystem, generates the SBOMs and runs the vulnerability scans.
+8. Fails at the end if the vulnerability gate failed (after the reports were uploaded).
+
+Artifacts:
+
+| Artifact | Content | Retention |
+|----------|---------|-----------|
+| `build-inputs` | `VERSION`, `versions.env`, `base-image.txt` (pinned `FROM` and digests), `git.txt` (SHA, ref, run), `tools.txt` (docker, buildx, BuildKit), `buildx-{packages,oci,wsl}.json` (buildx metadata), `image.json`, `outputs.sha256` | default |
+| `toolbox-wsl` | `toolbox-wsl-<version>.wsl` and `.wsl.sha256` | 14 days |
+| `packages` | `dist/packages/*.deb` | default |
+| `bundle` | `devbox-bundle-<version>.zip` | 14 days |
+| `sboms` | `toolbox-{oci,wsl}-<version>.{spdx,cdx,syft}.json`, `sbom-extra-<version>.cdx.json` | default |
+| `scan-results` | `scan/trivy-*.json`, `scan/trivy-*.sarif`, `scan/grype-*.json`, `scan/gitleaks-bundle.sarif`, `scan-summary.md` | default |
+| `oci-image` | `docker save` archive of `toolbox-oci:<version>` (release builds only) | 3 days |
+
+### SBOMs (#34)
+
+`ci/sbom.sh` runs Syft on the image (`docker:toolbox-oci:<version>`) and on the extracted
+`.wsl` root filesystem (`ci/extract-rootfs.sh`), in SPDX JSON, CycloneDX JSON and Syft JSON
+(the latter feeds Grype). Binaries installed outside apt (JDKs, Maven, Kilo) are not always
+identified by Syft, so `ci/sbom-extra.sh` turns `build/versions.env` into a CycloneDX file
+(`dist/sbom-extra.json`, released as `sbom-extra-<version>.cdx.json`): one component per
+`<NAME>_URL` / `<NAME>_SHA256` pair with `<NAME>_VERSION`, download URL, SHA-256 and a
+`pkg:generic` purl. The file is parsed, never sourced; `${VAR}` references to other keys of the
+file are expanded. Test it locally with any `versions.env`:
+
+```sh
+ci/sbom-extra.sh build/versions.env /tmp/sbom-extra.json
+```
+
+### Vulnerability gate (#35)
+
+`ci/scan.sh`:
+
+- Trivy on the image and on the root filesystem, twice per target: a report of all CRITICAL
+  and HIGH findings (JSON, converted to SARIF), and the gate run
+  `--ignore-unfixed --severity CRITICAL,HIGH --exit-code 1`.
+- Grype on the Syft SBOMs as a cross-check; it also counts as failed on fixable CRITICAL/HIGH.
+- Both use the reviewed allowlists: `security/.trivyignore.yaml` (Trivy applies `expired_at`
+  itself) and `security/grype.yaml` (expired rules are removed by `ci/allowlist.py` before the scan).
+- Writes `dist/scan-summary.md` (also in the job summary and in the release notes).
+
+Fresh vulnerability databases are downloaded in every run (no cache).
+
+The job `code-scanning` (`security-events: write`) uploads the Trivy SARIF files and the bundle
+gitleaks SARIF to GitHub code scanning, also when the gate failed. It is skipped for pull
+requests from forks (no write token).
+
+### Secret scan of the bundle (#36)
+
+`ci/secret-scan-bundle.sh` extracts `devbox-bundle-<version>.zip` and runs `gitleaks dir` with
+`security/gitleaks.toml` on everything (config templates, schemas, scripts). Files over 50 MB
+(the `.wsl`) are skipped. A finding fails the build.
+
+### Job `smoke-windows` (windows-latest, #9)
+
+GitHub-hosted Windows runners have **no nested virtualization**: WSL2 (a Hyper-V VM) cannot
+start there. The job uses WSL1 instead:
+
+1. `Vampire/setup-wsl` enables WSL and sets version 1 (it also installs a small helper
+   distribution, not used by the test).
+2. `ci/windows-smoke.ps1` checks the `.sha256`, runs
+   `wsl --import devbox-smoke <dir> toolbox-wsl-<version>.wsl --version 1`, then as root in a login
+   shell: `cat /etc/devbox-release`, `/usr/lib/jvm/temurin-{8,17,21}/bin/java -version`, `mvn -v`,
+   `kilo --version`. Any non-zero exit code fails the job. The distribution is unregistered at the end.
+
+What WSL1 does **not** cover, and must be checked on a real Windows machine with WSL2 (pilot,
+see the user and troubleshooting guides): systemd (`[boot] systemd=true` is ignored by WSL1),
+the WSL2 kernel and networking (proxy, DNS, mirrored mode), `.wslconfig`, the isolation settings
+of `/etc/wsl.conf` as enforced by WSL2, the first-run (OOBE) script of
+`/etc/wsl-distribution.conf` (not run by `wsl --import`), and `wsl --install --from-file`.
+The job does not use `continue-on-error`. If a future runner image cannot run WSL1 at all, the
+fallback is to mark this job `continue-on-error: true` and say so in this section.
+
+### Job `installer-tests` (windows-latest)
+
+Runs the installer Pester 5 tests (`installer/tests/`) with `ci/run-pester.ps1` under both
+Windows PowerShell 5.1 (`powershell`) and PowerShell 7 (`pwsh`). Pester is installed at the
+version pinned in `ci/tools.env`. NUnit XML results are uploaded as `pester-<shell>`.
+
+## lint.yml (#36)
+
+| Job | Tool | Scope |
+|-----|------|-------|
+| `actionlint` | actionlint (+ shellcheck on `run:` blocks) | `.github/workflows/` |
+| `shellcheck` | shellcheck (`ci/shellcheck.sh`) | `*.sh`, `*.bash` and files with a sh/bash/dash shebang under `build/`, `packages/`, `tests/`, `ci/` |
+| `psscriptanalyzer` | PSScriptAnalyzer (`ci/run-psscriptanalyzer.ps1`) | `installer/`, with `installer/PSScriptAnalyzerSettings.psd1` when present; fails on any Error or Warning |
+| `allowlists` | `ci/allowlist.py check` | `security/.trivyignore.yaml`, `security/grype.yaml` |
+| `gitleaks` | `gitleaks git` with `security/gitleaks.toml` | full git history; SARIF to code scanning |
+
+Run the same checks locally:
+
+```sh
+ci/install-tools.sh actionlint shellcheck gitleaks     # into ~/.local/bin
+actionlint
+ci/shellcheck.sh
+python3 ci/allowlist.py check
+gitleaks git . --config security/gitleaks.toml --redact
+pwsh -c ./ci/run-psscriptanalyzer.ps1
+```
+
+## release.yml (#10, #38)
+
+Trigger: a pushed tag `vX.Y.Z` (optionally `-prerelease`). Steps:
+
+1. `check-version`: the tag must equal `v` + `VERSION`, otherwise the release stops.
+2. `build`: calls `build.yml` with `release: true` (same jobs and gates as every build, plus the
+   `oci-image` artifact). The release is published only if every build job passed, including the
+   vulnerability gate, the Windows smoke test and the Pester tests.
+3. `publish` (`contents: write`, `packages: write`, `id-token: write`, `attestations: write`):
+   - `cosign sign-blob --bundle` of the `.wsl` (keyless, GitHub OIDC);
+   - adds `toolbox-wsl-<version>.wsl.sigstore.json` into the bundle zip and its `SHA256SUMS`
+     (`ci/bundle-add-files.sh`), then signs the zip;
+   - verifies both signatures;
+   - pushes `toolbox-oci` to `ghcr.io/<lowercase owner>/toolbox-oci:<version>` and signs it by
+     digest with `cosign sign`;
+   - SLSA build provenance (`actions/attest-build-provenance`) for the `.wsl`, the zip and the
+     image (the image attestation is also pushed to the registry);
+   - writes `SHA256SUMS` of all assets and the release notes (`ci/release-notes.sh`, includes
+     the scan summary), and creates the GitHub release.
+
+Release assets: `devbox-bundle-<version>.zip`, `devbox-bundle-<version>.zip.sigstore.json`,
+`toolbox-wsl-<version>.wsl`, `.wsl.sha256`, `.wsl.sigstore.json`,
+`toolbox-{oci,wsl}-<version>.{spdx,cdx}.json`, `sbom-extra-<version>.cdx.json`,
+`scan-summary-<version>.md`, `SHA256SUMS`.
+
+Limits and one-time settings:
+
+- GitHub release assets are limited to 2 GiB per file: the `.wsl` and the bundle zip must stay
+  below that.
+- The first push creates the `toolbox-oci` package as private; it is linked to the repository
+  through the `org.opencontainers.image.source` label. Change its visibility in the package
+  settings if it must be pulled anonymously.
+- To make a release, bump `VERSION` in a commit on `main`, then `git tag vX.Y.Z && git push --tags`.
+
+## rescan.yml (#37)
+
+Weekly and on demand (`tag` input, default: latest release):
+
+1. Downloads `toolbox-wsl-<version>.wsl` from the release, checks its SHA-256 and its cosign
+   signature, extracts the root filesystem.
+2. Pulls `ghcr.io/<owner>/toolbox-oci:<version>` and verifies its signature.
+3. Runs Trivy with a freshly downloaded database, `--ignore-unfixed --severity CRITICAL`, with the
+   allowlist of the default branch.
+4. `ci/rescan-issue.sh` opens one issue per release, titled
+   `Security: fixable CRITICAL vulnerabilities in release vX.Y.Z` and labelled `security`, or
+   updates it (body and a comment) only when findings not seen before appear. The existing issue is
+   found by exact title among the open `security` issues, so there are no duplicates. Close the
+   issue once a patch release is out.
+
+Permissions: `contents: read`, `packages: read`, `issues: write`.
+
+## Expectations on the Makefile
+
+Beyond the targets and outputs in [architecture.md](architecture.md), the workflows assume:
+
+- `BUILDX_FLAGS` (make variable) is appended to every `docker buildx build` call of the target.
+  CI passes cache flags (`--cache-from/--cache-to type=gha`), OCI labels and `--metadata-file`.
+- `make oci` loads `toolbox-oci:$(VERSION)` into the local Docker image store (`--load`), since CI
+  uses the docker-container buildx driver.
+- `SOURCE_DATE_EPOCH` and `GIT_SHA` are taken from the environment when set (CI sets them; buildx
+  also forwards `SOURCE_DATE_EPOCH` as a build argument).
+- `make test` and `make bundle` reuse the outputs of the previous targets in `dist/` without
+  rebuilding from scratch.
+- `build/versions.env` uses `<NAME>_VERSION`, `<NAME>_URL`, `<NAME>_SHA256` lines for every binary
+  installed outside apt.

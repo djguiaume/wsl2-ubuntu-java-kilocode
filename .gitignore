@@ -7,3 +7,4 @@ out/
 .graphify/worktree.json
 .graphify/needs_update
 .graphify/cache/
+Install-DevBox-*.log

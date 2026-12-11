@@ -1,0 +1,22 @@
+# Reviewed vulnerability allowlist for Trivy (build gate, rescan).
+#
+# Rules (enforced by ci/allowlist.py check, see security/README.md):
+#   - every entry has `id`, `statement` and `expired_at`;
+#   - `expired_at` is at most 90 days after the review date;
+#   - the statement says why the finding is not exploitable or cannot be fixed yet,
+#     who reviewed it, when, and links the tracking issue;
+#   - scope the entry as narrowly as possible with `purls` or `paths`.
+# Trivy stops applying an entry after its `expired_at` date, so the gate fails
+# again until the entry is reviewed and renewed or the package is fixed.
+#
+# Example (do not uncomment as is):
+# vulnerabilities:
+#   - id: CVE-2026-00000
+#     purls:
+#       - "pkg:deb/ubuntu/libexample@1.2.3-1ubuntu1"
+#     statement: >-
+#       Only reachable through the optional foo plugin, which the image does not ship.
+#       Reviewed 2026-12-01 by the image maintainers, tracked in issue #123.
+#     expired_at: 2027-03-01
+
+vulnerabilities: []

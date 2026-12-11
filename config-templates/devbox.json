@@ -1,0 +1,38 @@
+{
+  "$schema": "../schemas/devbox.schema.json",
+  "distro": {
+    "name": "DevBox",
+    "versionedName": true,
+    "installDir": "%LOCALAPPDATA%\\DevBox"
+  },
+  "user": {
+    "name": ""
+  },
+  "proxy": {
+    "http": "",
+    "https": "",
+    "noProxy": "localhost,127.0.0.1,::1"
+  },
+  "wslconfig": {
+    "manage": true,
+    "networkingMode": "mirrored",
+    "dnsTunneling": true,
+    "autoProxy": true,
+    "guiApplications": false
+  },
+  "llm": {
+    "apiKeySecretName": "llm-api-key",
+    "apiKeyEnvVar": "DEVBOX_LLM_API_KEY",
+    "promptForApiKey": true
+  },
+  "verification": {
+    "requireSignature": false,
+    "certificateIdentityRegexp": "^https://github\\.com/djguiaume/wsl2-ubuntu-java-kilocode/\\.github/workflows/release\\.ya?ml@refs/tags/v.+$",
+    "certificateOidcIssuer": "https://token.actions.githubusercontent.com",
+    "trustedRoot": "",
+    "offline": false
+  },
+  "selftest": {
+    "enabled": true
+  }
+}
