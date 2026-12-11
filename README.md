@@ -11,3 +11,14 @@ restricted enterprise environments.
   MCP servers), and isolates the distro from Windows (no drive mounts, no Windows PATH, no interop).
 
 See [docs/architecture.md](docs/architecture.md) for the layout and the interfaces between parts.
+
+## Documentation
+
+| For | Document |
+|-----|----------|
+| Developers | [User guide](docs/user-guide.md): install, JDK switching, Maven, Kilo CLI, VS Code, IntelliJ, upgrade |
+| IT administrators | [Admin guide](docs/admin-guide.md): preparing the bundle and `config/`, signatures, distribution, drift check |
+| Support | [Troubleshooting](docs/troubleshooting.md) |
+| Everyone | [Support policy](docs/support-policy.md), [upgrade and migration](docs/upgrade.md) |
+| Security and platform | [Host policy pack](docs/host-policy.md), [signing and verification](docs/signing.md), [CI](docs/ci.md), [architecture](docs/architecture.md), [config templates](config-templates/README.md) |
+| Project | [Proof-of-concept findings](docs/poc/README.md), [pilot plan](docs/pilot/plan.md), [pilot findings](docs/pilot/findings.md) |
