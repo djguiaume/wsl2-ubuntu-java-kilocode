@@ -1,0 +1,20 @@
+# Code owners (#53, audit H1 and L4). A pull request that touches a path below needs the review
+# of its owner once the main ruleset requires code owner review (docs/release-process.md).
+# The last matching pattern wins, so the specific lines restate the owner on purpose: when a
+# second maintainer joins, add them to the security-sensitive paths first.
+
+# Default owner of everything.
+*                       @djguiaume
+
+# CI/CD, release, CODEOWNERS itself, Dependabot, PR template.
+/.github/               @djguiaume
+
+# Pinned upstream binaries (URL, SHA-256, publisher key fingerprints) and pinned CI tools.
+/build/versions.env     @djguiaume
+/ci/tools.env           @djguiaume
+
+# Vulnerability allowlists and secret scanning rules (risk acceptance needs a second pair of eyes).
+/security/              @djguiaume
+
+# Windows installer: verifies and installs the signed image on the developer's machine.
+/installer/             @djguiaume

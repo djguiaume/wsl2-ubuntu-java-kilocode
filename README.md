@@ -21,4 +21,5 @@ See [docs/architecture.md](docs/architecture.md) for the layout and the interfac
 | Support | [Troubleshooting](docs/troubleshooting.md) |
 | Everyone | [Support policy](docs/support-policy.md), [upgrade and migration](docs/upgrade.md) |
 | Security and platform | [Host policy pack](docs/host-policy.md), [signing and verification](docs/signing.md), [CI](docs/ci.md), [architecture](docs/architecture.md), [config templates](config-templates/README.md) |
+| Contributors | [Contributing](CONTRIBUTING.md), [security policy and vulnerability reporting](SECURITY.md), [change and release process](docs/release-process.md) |
 | Project | [Proof-of-concept findings](docs/poc/README.md), [pilot plan](docs/pilot/plan.md), [pilot findings](docs/pilot/findings.md) |
