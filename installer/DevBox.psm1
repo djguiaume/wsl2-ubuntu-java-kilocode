@@ -1,0 +1,2164 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Helper module of Install-DevBox.ps1 (WSL2 developer toolbox installer).
+
+.DESCRIPTION
+    Every call to an external program (wsl.exe, cmd.exe, tar.exe, cosign) and every Windows-only
+    query goes through a small wrapper function so that the logic can be unit tested with Pester
+    on any platform. The module never performs an action that needs administrator rights.
+
+    Compatible with Windows PowerShell 5.1 and PowerShell 7. Keep this file ASCII only.
+#>
+
+Set-StrictMode -Version 2.0
+
+# ---------------------------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------------------------
+$script:MinWslVersion = [version]'2.4.4'
+$script:MinWindowsBuild = 19043          # Windows 10 21H1 + KB5020030 (Store/MSI WSL), see docs/poc
+$script:MirroredNetworkingMinBuild = 22621  # Windows 11 22H2
+$script:DistroNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+$script:LinuxUserPattern = '^[a-z_][a-z0-9_-]{0,31}$'
+$script:LogFile = $null
+$script:Summary = $null
+
+# ---------------------------------------------------------------------------------------------
+# Logging and summary
+# ---------------------------------------------------------------------------------------------
+function Initialize-DevBoxLog {
+    <#
+    .SYNOPSIS
+        Creates the log file beside the script, or in %TEMP% when that folder is read-only.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [string]$Timestamp = (Get-Date -Format 'yyyyMMdd-HHmmss')
+    )
+    $name = 'Install-DevBox-' + $Timestamp + '.log'
+    $candidates = @($Directory, [System.IO.Path]::GetTempPath())
+    $script:LogFile = $null
+    foreach ($dir in $candidates) {
+        if ([string]::IsNullOrEmpty($dir)) { continue }
+        $path = Join-Path $dir $name
+        try {
+            $header = '# Install-DevBox log ' + (Get-Date -Format o) + [Environment]::NewLine
+            [System.IO.File]::WriteAllText($path, $header, (New-Object System.Text.UTF8Encoding($false)))
+            $script:LogFile = $path
+            break
+        }
+        catch {
+            Write-Verbose ('Cannot write log file in ' + $dir + ': ' + $_.Exception.Message)
+        }
+    }
+    $script:Summary = New-Object System.Collections.Generic.List[object]
+    return $script:LogFile
+}
+
+function Get-DevBoxLogPath {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return $script:LogFile
+}
+
+function Write-DevBoxLog {
+    <#
+    .SYNOPSIS
+        Writes a message on screen and to the log file.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)][AllowEmptyString()][string]$Message,
+        [ValidateSet('Info', 'Ok', 'Warn', 'Error', 'Step', 'Detail')][string]$Level = 'Info'
+    )
+    $prefix = @{ Info = '   '; Ok = '[OK]'; Warn = '[WARN]'; Error = '[FAIL]'; Step = '==>'; Detail = '    ' }[$Level]
+    $line = $prefix + ' ' + $Message
+    switch ($Level) {
+        'Ok' { Write-Host $line -ForegroundColor Green }
+        'Warn' { Write-Host $line -ForegroundColor Yellow }
+        'Error' { Write-Host $line -ForegroundColor Red }
+        'Step' { Write-Host ''; Write-Host $line -ForegroundColor Cyan }
+        default { Write-Host $line }
+    }
+    if ($script:LogFile) {
+        try {
+            $stamp = Get-Date -Format 'HH:mm:ss'
+            [System.IO.File]::AppendAllText($script:LogFile, ($stamp + ' ' + $Level.ToUpperInvariant() + ' ' + $Message + [Environment]::NewLine))
+        }
+        catch {
+            Write-Verbose ('Cannot append to log: ' + $_.Exception.Message)
+        }
+    }
+}
+
+function Add-DevBoxResult {
+    <#
+    .SYNOPSIS
+        Records a check result for the final summary and logs it.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][ValidateSet('Ok', 'Warn', 'Error')][string]$Status,
+        [AllowEmptyString()][string]$Detail = ''
+    )
+    if ($null -eq $script:Summary) { $script:Summary = New-Object System.Collections.Generic.List[object] }
+    $script:Summary.Add([pscustomobject]@{ Name = $Name; Status = $Status; Detail = $Detail })
+    $text = $Name
+    if ($Detail) { $text = $Name + ': ' + $Detail }
+    Write-DevBoxLog -Message $text -Level $Status
+}
+
+function Get-DevBoxResult {
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param()
+    if ($null -eq $script:Summary) { return @() }
+    return $script:Summary.ToArray()
+}
+
+function Write-DevBoxSummary {
+    <#
+    .SYNOPSIS
+        Prints the summary table and returns $true when there is no error.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([string]$Title = 'Summary')
+    $results = @(Get-DevBoxResult)
+    Write-DevBoxLog -Message $Title -Level Step
+    foreach ($r in $results) {
+        Write-DevBoxLog -Message ('{0,-6} {1} {2}' -f $r.Status.ToUpperInvariant(), $r.Name, $r.Detail) -Level Detail
+    }
+    $errors = @($results | Where-Object { $_.Status -eq 'Error' }).Count
+    $warnings = @($results | Where-Object { $_.Status -eq 'Warn' }).Count
+    Write-DevBoxLog -Message ('{0} check(s), {1} error(s), {2} warning(s). Log: {3}' -f $results.Count, $errors, $warnings, $script:LogFile) -Level Info
+    return ($errors -eq 0)
+}
+
+# ---------------------------------------------------------------------------------------------
+# External command wrappers (mocked in tests)
+# ---------------------------------------------------------------------------------------------
+function ConvertTo-CommandLineArgument {
+    <#
+    .SYNOPSIS
+        Quotes one argument following the MSVCRT/CommandLineToArgvW rules.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Argument)
+    if ($Argument.Length -gt 0 -and $Argument -notmatch '[\s"]') { return $Argument }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $backslashes = 0
+    foreach ($c in $Argument.ToCharArray()) {
+        if ($c -eq '\') { $backslashes++; continue }
+        if ($c -eq '"') {
+            [void]$sb.Append('\' * ($backslashes * 2 + 1))
+            [void]$sb.Append('"')
+        }
+        else {
+            if ($backslashes -gt 0) { [void]$sb.Append('\' * $backslashes) }
+            [void]$sb.Append($c)
+        }
+        $backslashes = 0
+    }
+    if ($backslashes -gt 0) { [void]$sb.Append('\' * ($backslashes * 2)) }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Join-CommandLine {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$ArgumentList)
+    $quoted = foreach ($a in $ArgumentList) { ConvertTo-CommandLineArgument -Argument $a }
+    return (@($quoted) -join ' ')
+}
+
+function Invoke-WslExe {
+    <#
+    .SYNOPSIS
+        Runs wsl.exe and returns @{ ExitCode; Output } with UTF-8 decoding and NUL characters removed.
+    .NOTES
+        wsl.exe writes UTF-16LE unless WSL_UTF8=1. Output of Linux commands is UTF-8 anyway.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string[]]$ArgumentList)
+    $ErrorActionPreference = 'Continue'
+    $env:WSL_UTF8 = '1'
+    $previous = $null
+    try { $previous = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
+    catch { $previous = $null; Write-Verbose 'Console encoding cannot be changed.' }
+    Write-Verbose ('wsl.exe ' + ($ArgumentList -join ' '))
+    try {
+        $raw = & wsl.exe @ArgumentList 2>&1
+        $code = $LASTEXITCODE
+    }
+    catch {
+        $raw = @($_.Exception.Message)
+        $code = 9009
+    }
+    finally {
+        if ($null -ne $previous) {
+            try { [Console]::OutputEncoding = $previous } catch { Write-Verbose 'Console encoding cannot be restored.' }
+        }
+    }
+    $lines = @(foreach ($item in @($raw)) { ([string]$item).Replace([string][char]0, '').TrimEnd([char]13) })
+    return [pscustomobject]@{ ExitCode = $code; Output = $lines }
+}
+
+function Invoke-WslWithInput {
+    <#
+    .SYNOPSIS
+        Runs wsl.exe with a raw byte stream on stdin (a file or a byte array).
+    .NOTES
+        Windows PowerShell 5.1 re-encodes text piped to native commands, which corrupts binary data.
+        System.Diagnostics.Process with the raw BaseStream is byte exact on 5.1 and 7.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true)][string[]]$ArgumentList,
+        [string]$InputFile,
+        [byte[]]$InputBytes
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'wsl.exe'
+    $psi.Arguments = Join-CommandLine -ArgumentList $ArgumentList
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.EnvironmentVariables['WSL_UTF8'] = '1'
+    Write-Verbose ('wsl.exe ' + $psi.Arguments + ' < (stdin)')
+    $process = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $stdin = $process.StandardInput.BaseStream
+        if ($InputFile) {
+            $fs = [System.IO.File]::OpenRead($InputFile)
+            try { $fs.CopyTo($stdin) } finally { $fs.Dispose() }
+        }
+        elseif ($null -ne $InputBytes) {
+            $stdin.Write($InputBytes, 0, $InputBytes.Length)
+        }
+        $stdin.Flush()
+    }
+    catch [System.IO.IOException] {
+        Write-Verbose ('stdin closed early by the command: ' + $_.Exception.Message)
+    }
+    finally {
+        try { $process.StandardInput.Close() } catch { Write-Verbose 'stdin already closed.' }
+    }
+    $process.WaitForExit()
+    return $process.ExitCode
+}
+
+function Invoke-CmdExe {
+    <#
+    .SYNOPSIS
+        Runs one command line through cmd.exe /d /s /c (used for byte-exact pipes between wsl.exe processes).
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param([Parameter(Mandatory = $true)][string]$CommandLine)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'cmd.exe'
+    $psi.Arguments = '/d /s /c "' + $CommandLine + '"'
+    $psi.UseShellExecute = $false
+    $psi.EnvironmentVariables['WSL_UTF8'] = '1'
+    Write-Verbose ('cmd.exe ' + $psi.Arguments)
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $process.WaitForExit()
+    return $process.ExitCode
+}
+
+function Invoke-TarExe {
+    <#
+    .SYNOPSIS
+        Runs the Windows built-in tar.exe (bsdtar, present since Windows 10 1803).
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param([Parameter(Mandatory = $true)][string[]]$ArgumentList)
+    $ErrorActionPreference = 'Continue'
+    Write-Verbose ('tar.exe ' + ($ArgumentList -join ' '))
+    $out = & tar.exe @ArgumentList 2>&1
+    foreach ($l in @($out)) { Write-Verbose ([string]$l) }
+    return $LASTEXITCODE
+}
+
+function Invoke-CosignExe {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string[]]$ArgumentList
+    )
+    $ErrorActionPreference = 'Continue'
+    $out = & $Path @ArgumentList 2>&1
+    $code = $LASTEXITCODE
+    return [pscustomobject]@{ ExitCode = $code; Output = @(foreach ($o in @($out)) { [string]$o }) }
+}
+
+function Find-CosignExe {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$BundleDir)
+    foreach ($n in @('cosign.exe', 'cosign')) {
+        $local = Join-Path $BundleDir $n
+        if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
+    }
+    foreach ($n in @('cosign.exe', 'cosign')) {
+        $cmd = Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { return $cmd.Source }
+    }
+    return $null
+}
+
+function Test-DevBoxIsWindows {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    return ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+}
+
+function Test-DevBoxWslExePresent {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    return [bool](Get-Command wsl.exe -CommandType Application -ErrorAction SilentlyContinue)
+}
+
+function Test-DevBoxIsElevated {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    try {
+        $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $p = New-Object System.Security.Principal.WindowsPrincipal($id)
+        return $p.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    catch { return $false }
+}
+
+function Get-DevBoxWindowsBuild {
+    [CmdletBinding()]
+    [OutputType([int])]
+    param()
+    try {
+        $v = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CurrentBuildNumber -ErrorAction Stop
+        return [int]$v.CurrentBuildNumber
+    }
+    catch {
+        return [System.Environment]::OSVersion.Version.Build
+    }
+}
+
+function Get-DevBoxHypervisorInfo {
+    <#
+    .SYNOPSIS
+        Returns HypervisorPresent and VirtualizationFirmwareEnabled (both readable as a standard user).
+    #>
+    [CmdletBinding()]
+    param()
+    $info = [pscustomobject]@{ HypervisorPresent = $null; FirmwareEnabled = $null }
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        $info.HypervisorPresent = [bool]$cs.HypervisorPresent
+    }
+    catch { Write-Verbose ('Win32_ComputerSystem unavailable: ' + $_.Exception.Message) }
+    try {
+        $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
+        $info.FirmwareEnabled = [bool]$cpu.VirtualizationFirmwareEnabled
+    }
+    catch { Write-Verbose ('Win32_Processor unavailable: ' + $_.Exception.Message) }
+    return $info
+}
+
+function Get-DevBoxWslPolicy {
+    <#
+    .SYNOPSIS
+        Reads the WSL group policy values (HKLM\SOFTWARE\Policies\WSL), readable without elevation.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param()
+    $result = @{}
+    try {
+        $p = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\WSL' -ErrorAction Stop
+        foreach ($prop in $p.PSObject.Properties) {
+            if ($prop.Name -notlike 'PS*') { $result[$prop.Name] = $prop.Value }
+        }
+    }
+    catch { Write-Verbose 'No WSL policy key.' }
+    return $result
+}
+
+function Get-DevBoxLxssDefaultVersion {
+    <#
+    .SYNOPSIS
+        Returns the per-user WSL default version (HKCU Lxss DefaultVersion), 2 when not set.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param()
+    try {
+        $v = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -Name DefaultVersion -ErrorAction Stop
+        return [int]$v.DefaultVersion
+    }
+    catch { return 2 }
+}
+
+function Get-DevBoxScriptSignature {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $status = 'Unknown'
+    $signer = ''
+    $cmd = Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue
+    if ($cmd) {
+        try {
+            $sig = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
+            $status = [string]$sig.Status
+            if ($sig.SignerCertificate) { $signer = $sig.SignerCertificate.Subject }
+        }
+        catch { Write-Verbose $_.Exception.Message }
+    }
+    $policy = 'Unknown'
+    try { $policy = [string](Get-ExecutionPolicy) } catch { Write-Verbose 'Get-ExecutionPolicy failed.' }
+    return [pscustomobject]@{ Status = $status; Signer = $signer; ExecutionPolicy = $policy }
+}
+
+function Get-DevBoxHomeDirectory {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    if ($env:USERPROFILE) { return $env:USERPROFILE }
+    return $HOME
+}
+
+function Read-DevBoxSecret {
+    [CmdletBinding()]
+    [OutputType([securestring])]
+    param([Parameter(Mandatory = $true)][string]$Prompt)
+    return (Read-Host -Prompt $Prompt -AsSecureString)
+}
+
+function Test-DevBoxInteractive {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+    if (-not [Environment]::UserInteractive) { return $false }
+    foreach ($a in [Environment]::GetCommandLineArgs()) {
+        if ($a -match '^-NonI') { return $false }
+    }
+    return $true
+}
+
+# ---------------------------------------------------------------------------------------------
+# Parsing helpers
+# ---------------------------------------------------------------------------------------------
+function ConvertFrom-WslVersionOutput {
+    <#
+    .SYNOPSIS
+        Extracts the WSL version from `wsl --version` output, whatever the display language.
+    .DESCRIPTION
+        The first line of `wsl --version` is always the WSL version ("WSL version: 2.4.4.0",
+        "Version de WSL : 2.4.4.0", "WSL-Version: 2.4.4.0", ...). Labels are localised, so only the
+        first dotted number with at least three parts is used. NUL characters (UTF-16 output read
+        as single bytes) and a BOM are removed first.
+    #>
+    [CmdletBinding()]
+    [OutputType([version])]
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Text)
+    $all = ($Text -join "`n").Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
+    foreach ($line in ($all -split "`r?`n")) {
+        $m = [regex]::Match($line, '(?<![\d.])(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?![\d.])')
+        if ($m.Success) {
+            $rev = 0
+            if ($m.Groups[4].Success) { $rev = [int]$m.Groups[4].Value }
+            return New-Object System.Version([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value, $rev)
+        }
+    }
+    return $null
+}
+
+function Test-VersionAtLeast {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory = $true)][version]$Version, [Parameter(Mandatory = $true)][version]$Minimum)
+    $norm = { param($v) New-Object System.Version($v.Major, [Math]::Max($v.Minor, 0), [Math]::Max($v.Build, 0), [Math]::Max($v.Revision, 0)) }
+    return ((& $norm $Version) -ge (& $norm $Minimum))
+}
+
+function ConvertFrom-WslListOutput {
+    <#
+    .SYNOPSIS
+        Parses `wsl --list --quiet` (names only) or `wsl --list --verbose` output.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Text,
+        [switch]$Detailed
+    )
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($raw in $Text) {
+        $line = $raw.Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
+        if (-not $line) { continue }
+        if ($Detailed) {
+            $m = [regex]::Match($line, '^(?<def>\*)?\s*(?<name>\S+)\s+(?<state>\S.*?)\s+(?<ver>[12])$')
+            if ($m.Success) {
+                $items.Add([pscustomobject]@{
+                        Name = $m.Groups['name'].Value
+                        State = $m.Groups['state'].Value
+                        Version = [int]$m.Groups['ver'].Value
+                        IsDefault = $m.Groups['def'].Success
+                    })
+            }
+        }
+        else {
+            if ($line -match $script:DistroNamePattern) { $items.Add($line) }
+        }
+    }
+    return $items.ToArray()
+}
+
+function Get-WslDistribution {
+    <#
+    .SYNOPSIS
+        Returns the registered distribution names (empty when none or on error).
+    #>
+    [CmdletBinding()]
+    param()
+    $r = Invoke-WslExe -ArgumentList @('--list', '--quiet')
+    if ($r.ExitCode -ne 0) { return }
+    return (ConvertFrom-WslListOutput -Text $r.Output)
+}
+
+function ConvertFrom-DevBoxRelease {
+    <#
+    .SYNOPSIS
+        Parses /etc/devbox-release (KEY=value lines) into a hashtable.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Text)
+    $h = @{}
+    foreach ($line in @($Text)) {
+        $m = [regex]::Match([string]$line, '^\s*([A-Z_][A-Z0-9_]*)=(.*)$')
+        if ($m.Success) { $h[$m.Groups[1].Value] = $m.Groups[2].Value.Trim().Trim('"') }
+    }
+    return $h
+}
+
+function Get-DevBoxDistroVersion {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $r = Invoke-WslExe -ArgumentList @('-d', $Name, '-u', 'root', '--', 'devbox', 'version')
+    if ($r.ExitCode -ne 0) { return $null }
+    $h = ConvertFrom-DevBoxRelease -Text $r.Output
+    if ($h.ContainsKey('DEVBOX_VERSION')) { return $h['DEVBOX_VERSION'] }
+    return $null
+}
+
+function Get-BundleVersionFromFileName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$FileName)
+    $leaf = @($FileName -split '[\\/]')[-1]
+    $m = [regex]::Match($leaf, '^toolbox-wsl-(?<v>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)\.wsl$')
+    if ($m.Success) { return $m.Groups['v'].Value }
+    return $null
+}
+
+function Test-DevBoxDistroName {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Name)
+    return ($Name -match $script:DistroNamePattern)
+}
+
+function Get-VersionedDistroName {
+    <#
+    .SYNOPSIS
+        Builds "<base>-<version>" with only characters valid in a WSL distribution name.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+    $v = ($Version -replace '[^A-Za-z0-9._-]', '-')
+    $name = $BaseName + '-' + $v
+    if ($name.Length -gt 64) { $name = $name.Substring(0, 64) }
+    return $name
+}
+
+function ConvertTo-DevBoxUserName {
+    <#
+    .SYNOPSIS
+        Turns a Windows user name into a valid Linux user name (lowercase, [a-z0-9_-], max 32).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Name)
+    $n = $Name
+    if ($n -match '\\') { $n = $n.Split('\')[-1] }
+    if ($n -match '@') { $n = $n.Split('@')[0] }
+    $n = $n.ToLowerInvariant().Normalize([Text.NormalizationForm]::FormD)
+    $n = [regex]::Replace($n, '\p{Mn}', '')
+    $n = [regex]::Replace($n, '[^a-z0-9_-]', '-')
+    $n = $n.Trim('-')
+    if (-not $n) { $n = 'dev' }
+    if ($n -notmatch '^[a-z_]') { $n = 'u' + $n }
+    if ($n.Length -gt 32) { $n = $n.Substring(0, 32).TrimEnd('-') }
+    if (@('root', 'daemon', 'bin', 'sys', 'nobody', 'admin', 'ubuntu') -contains $n) { $n = $n + '-dev' }
+    return $n
+}
+
+# ---------------------------------------------------------------------------------------------
+# JSON / JSONC / schema
+# ---------------------------------------------------------------------------------------------
+function ConvertTo-PlainJson {
+    <#
+    .SYNOPSIS
+        Removes // and /* */ comments and trailing commas outside strings (JSONC to JSON).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $sb = New-Object System.Text.StringBuilder($Text.Length)
+    $i = 0
+    $n = $Text.Length
+    $inString = $false
+    while ($i -lt $n) {
+        $c = $Text[$i]
+        if ($inString) {
+            [void]$sb.Append($c)
+            if ($c -eq '\' -and ($i + 1) -lt $n) { [void]$sb.Append($Text[$i + 1]); $i += 2; continue }
+            if ($c -eq '"') { $inString = $false }
+            $i++
+            continue
+        }
+        if ($c -eq '"') { $inString = $true; [void]$sb.Append($c); $i++; continue }
+        if ($c -eq '/' -and ($i + 1) -lt $n -and $Text[$i + 1] -eq '/') {
+            while ($i -lt $n -and $Text[$i] -ne "`n") { $i++ }
+            continue
+        }
+        if ($c -eq '/' -and ($i + 1) -lt $n -and $Text[$i + 1] -eq '*') {
+            $end = $Text.IndexOf('*/', $i + 2)
+            if ($end -lt 0) { throw 'Unterminated /* comment' }
+            # keep line count for error messages
+            $chunk = $Text.Substring($i, $end + 2 - $i)
+            foreach ($ch in $chunk.ToCharArray()) { if ($ch -eq "`n") { [void]$sb.Append("`n") } }
+            $i = $end + 2
+            continue
+        }
+        [void]$sb.Append($c)
+        $i++
+    }
+    # Trailing commas: a comma followed only by whitespace and then } or ], outside strings.
+    $s = $sb.ToString()
+    $out = New-Object System.Text.StringBuilder($s.Length)
+    $inString = $false
+    for ($j = 0; $j -lt $s.Length; $j++) {
+        $c = $s[$j]
+        if ($inString) {
+            [void]$out.Append($c)
+            if ($c -eq '\' -and ($j + 1) -lt $s.Length) { [void]$out.Append($s[$j + 1]); $j++; continue }
+            if ($c -eq '"') { $inString = $false }
+            continue
+        }
+        if ($c -eq '"') { $inString = $true; [void]$out.Append($c); continue }
+        if ($c -eq ',') {
+            $k = $j + 1
+            while ($k -lt $s.Length -and [char]::IsWhiteSpace($s[$k])) { $k++ }
+            if ($k -lt $s.Length -and ($s[$k] -eq '}' -or $s[$k] -eq ']')) { continue }
+        }
+        [void]$out.Append($c)
+    }
+    return $out.ToString()
+}
+
+function ConvertFrom-DevBoxJson {
+    <#
+    .SYNOPSIS
+        Parses JSON or JSONC text into PSCustomObjects (dates stay strings on PowerShell 7.5+).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $clean = ConvertTo-PlainJson -Text $Text
+    if (-not $clean.Trim()) { throw 'Empty JSON document' }
+    $cmd = Get-Command ConvertFrom-Json
+    if ($cmd.Parameters.ContainsKey('DateKind')) {
+        return (ConvertFrom-Json -InputObject $clean -DateKind String)
+    }
+    return (ConvertFrom-Json -InputObject $clean)
+}
+
+function Read-DevBoxJsonFile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $text = [System.IO.File]::ReadAllText($Path)
+    return (ConvertFrom-DevBoxJson -Text $text)
+}
+
+function Test-JsonObject {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()]$Value)
+    if ($null -eq $Value) { return $false }
+    return (($Value -is [System.Management.Automation.PSCustomObject]) -or ($Value -is [System.Collections.IDictionary]))
+}
+
+function Get-JsonPropertyName {
+    [CmdletBinding()]
+    [OutputType([string[]], [object[]])]
+    param([AllowNull()]$Object)
+    if ($null -eq $Object) { return }
+    if ($Object -is [System.Collections.IDictionary]) { return @($Object.Keys | ForEach-Object { [string]$_ }) }
+    return @($Object.PSObject.Properties | ForEach-Object { $_.Name })
+}
+
+function Get-JsonProperty {
+    <#
+    .SYNOPSIS
+        Returns a property value, or $Default when the object or the property does not exist.
+    #>
+    [CmdletBinding()]
+    [OutputType([object], [object[]])]
+    param([AllowNull()]$Object, [Parameter(Mandatory = $true)][string]$Name, [AllowNull()]$Default = $null)
+    if ($null -eq $Object) { return , $Default }
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return , $Object[$Name] }
+        return , $Default
+    }
+    $p = $Object.PSObject.Properties[$Name]
+    if ($null -eq $p) { return , $Default }
+    return , $p.Value
+}
+
+function Get-JsonTypeName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()]$Value)
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [bool]) { return 'boolean' }
+    if ($Value -is [string] -or $Value -is [datetime] -or $Value -is [char]) { return 'string' }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte] -or $Value -is [uint32] -or $Value -is [uint64] -or $Value -is [System.Numerics.BigInteger]) { return 'integer' }
+    if ($Value -is [double] -or $Value -is [decimal] -or $Value -is [single]) {
+        if ([Math]::Floor([double]$Value) -eq [double]$Value) { return 'integer' }
+        return 'number'
+    }
+    if ($Value -is [System.Array] -or $Value -is [System.Collections.IList]) { return 'array' }
+    if (Test-JsonObject -Value $Value) { return 'object' }
+    return 'unknown'
+}
+
+function Test-JsonType {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()]$Value, [Parameter(Mandatory = $true)][string]$Type)
+    $actual = Get-JsonTypeName -Value $Value
+    if ($Type -eq $actual) { return $true }
+    if ($Type -eq 'number' -and $actual -eq 'integer') { return $true }
+    return $false
+}
+
+function Test-JsonValueEqual {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowNull()]$A, [AllowNull()]$B)
+    $ta = Get-JsonTypeName -Value $A
+    $tb = Get-JsonTypeName -Value $B
+    if ($ta -eq 'null' -or $tb -eq 'null') { return ($ta -eq $tb) }
+    $num = @('integer', 'number')
+    if (($num -contains $ta) -and ($num -contains $tb)) { return ([double]$A -eq [double]$B) }
+    if ($ta -ne $tb) { return $false }
+    if ($ta -eq 'string') { return ([string]$A -ceq [string]$B) }
+    if ($ta -eq 'boolean') { return ([bool]$A -eq [bool]$B) }
+    return ((ConvertTo-Json -InputObject $A -Compress -Depth 20) -ceq (ConvertTo-Json -InputObject $B -Compress -Depth 20))
+}
+
+function Test-JsonSchema {
+    <#
+    .SYNOPSIS
+        Validates a parsed JSON value against a JSON Schema subset and returns the list of errors.
+    .DESCRIPTION
+        Supported keywords: type (string or array), enum, const, required, properties,
+        additionalProperties (boolean or schema), items (schema), pattern, minLength, maxLength,
+        minimum, maximum, minItems, maxItems. Other keywords are ignored (reported with -Verbose).
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [AllowNull()]$Instance,
+        [AllowNull()]$Schema,
+        [string]$Path = '$'
+    )
+    $errors = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $Schema -or $Schema -is [bool]) {
+        if ($Schema -is [bool] -and -not $Schema) { $errors.Add($Path + ': no value allowed here') }
+        return $errors.ToArray()
+    }
+    $keys = @(Get-JsonPropertyName -Object $Schema)
+    $known = @('$schema', '$id', 'title', 'description', 'default', 'examples', '$comment', 'type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'items', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'minItems', 'maxItems', 'format')
+    foreach ($k in $keys) { if ($known -notcontains $k) { Write-Verbose ('Schema keyword not supported, ignored: ' + $k + ' at ' + $Path) } }
+
+    $type = Get-JsonProperty -Object $Schema -Name 'type'
+    if ($null -ne $type) {
+        $types = @($type)
+        $match = $false
+        foreach ($t in $types) { if (Test-JsonType -Value $Instance -Type ([string]$t)) { $match = $true; break } }
+        if (-not $match) {
+            $errors.Add(('{0}: expected {1}, found {2}' -f $Path, ($types -join ' or '), (Get-JsonTypeName -Value $Instance)))
+            return $errors.ToArray()
+        }
+    }
+    $enum = Get-JsonProperty -Object $Schema -Name 'enum'
+    if ($null -ne $enum) {
+        $found = $false
+        foreach ($e in @($enum)) { if (Test-JsonValueEqual -A $Instance -B $e) { $found = $true; break } }
+        if (-not $found) {
+            $shown = @(foreach ($e in @($enum)) { ConvertTo-Json -InputObject $e -Compress }) -join ', '
+            $errors.Add(('{0}: value {1} is not one of [{2}]' -f $Path, (ConvertTo-Json -InputObject $Instance -Compress -Depth 5), $shown))
+        }
+    }
+    if (@($keys) -contains 'const') {
+        $c = Get-JsonProperty -Object $Schema -Name 'const'
+        if (-not (Test-JsonValueEqual -A $Instance -B $c)) {
+            $errors.Add(('{0}: value must be {1}' -f $Path, (ConvertTo-Json -InputObject $c -Compress)))
+        }
+    }
+    $kind = Get-JsonTypeName -Value $Instance
+    if ($kind -eq 'string') {
+        $s = [string]$Instance
+        $pattern = Get-JsonProperty -Object $Schema -Name 'pattern'
+        if ($null -ne $pattern -and -not [regex]::IsMatch($s, [string]$pattern)) {
+            $errors.Add(('{0}: "{1}" does not match pattern {2}' -f $Path, $s, $pattern))
+        }
+        $minL = Get-JsonProperty -Object $Schema -Name 'minLength'
+        if ($null -ne $minL -and $s.Length -lt [int]$minL) { $errors.Add(('{0}: shorter than {1} characters' -f $Path, $minL)) }
+        $maxL = Get-JsonProperty -Object $Schema -Name 'maxLength'
+        if ($null -ne $maxL -and $s.Length -gt [int]$maxL) { $errors.Add(('{0}: longer than {1} characters' -f $Path, $maxL)) }
+    }
+    if ($kind -eq 'integer' -or $kind -eq 'number') {
+        $min = Get-JsonProperty -Object $Schema -Name 'minimum'
+        if ($null -ne $min -and [double]$Instance -lt [double]$min) { $errors.Add(('{0}: {1} is below minimum {2}' -f $Path, $Instance, $min)) }
+        $max = Get-JsonProperty -Object $Schema -Name 'maximum'
+        if ($null -ne $max -and [double]$Instance -gt [double]$max) { $errors.Add(('{0}: {1} is above maximum {2}' -f $Path, $Instance, $max)) }
+    }
+    if ($kind -eq 'object') {
+        $present = @(Get-JsonPropertyName -Object $Instance)
+        $required = Get-JsonProperty -Object $Schema -Name 'required' -Default @()
+        foreach ($r in @($required)) {
+            if ($present -notcontains [string]$r) { $errors.Add(('{0}: missing required property "{1}"' -f $Path, $r)) }
+        }
+        $props = Get-JsonProperty -Object $Schema -Name 'properties'
+        $declared = @(Get-JsonPropertyName -Object $props)
+        foreach ($name in $present) {
+            $value = Get-JsonProperty -Object $Instance -Name $name
+            $childPath = $Path + '.' + $name
+            if ($declared -contains $name) {
+                foreach ($e in (Test-JsonSchema -Instance $value -Schema (Get-JsonProperty -Object $props -Name $name) -Path $childPath)) { $errors.Add($e) }
+            }
+            else {
+                $ap = Get-JsonProperty -Object $Schema -Name 'additionalProperties'
+                if ($ap -is [bool]) {
+                    if (-not $ap) { $errors.Add(('{0}: unknown property "{1}"' -f $Path, $name)) }
+                }
+                elseif ($null -ne $ap) {
+                    foreach ($e in (Test-JsonSchema -Instance $value -Schema $ap -Path $childPath)) { $errors.Add($e) }
+                }
+            }
+        }
+    }
+    if ($kind -eq 'array') {
+        $arr = @($Instance)
+        $minI = Get-JsonProperty -Object $Schema -Name 'minItems'
+        if ($null -ne $minI -and $arr.Count -lt [int]$minI) { $errors.Add(('{0}: fewer than {1} items' -f $Path, $minI)) }
+        $maxI = Get-JsonProperty -Object $Schema -Name 'maxItems'
+        if ($null -ne $maxI -and $arr.Count -gt [int]$maxI) { $errors.Add(('{0}: more than {1} items' -f $Path, $maxI)) }
+        $items = Get-JsonProperty -Object $Schema -Name 'items'
+        if (Test-JsonObject -Value $items) {
+            for ($i = 0; $i -lt $arr.Count; $i++) {
+                foreach ($e in (Test-JsonSchema -Instance $arr[$i] -Schema $items -Path ($Path + '[' + $i + ']'))) { $errors.Add($e) }
+            }
+        }
+    }
+    return $errors.ToArray()
+}
+
+function Test-XmlWellFormed {
+    <#
+    .SYNOPSIS
+        Returns $null when the XML file is well-formed, else the error message. DTDs are refused.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$ExpectedRoot)
+    $settings = New-Object System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $reader = $null
+    try {
+        $reader = [System.Xml.XmlReader]::Create($Path, $settings)
+        $doc = New-Object System.Xml.XmlDocument
+        $doc.XmlResolver = $null
+        $doc.Load($reader)
+        if ($ExpectedRoot -and $doc.DocumentElement.LocalName -ne $ExpectedRoot) {
+            return ('root element is <' + $doc.DocumentElement.LocalName + '>, expected <' + $ExpectedRoot + '>')
+        }
+        return $null
+    }
+    catch {
+        return $_.Exception.Message
+    }
+    finally {
+        if ($reader) { $reader.Dispose() }
+    }
+}
+
+function Test-DevBoxConfigFolder {
+    <#
+    .SYNOPSIS
+        Validates the config folder: JSON/JSONC files against schemas, XML well-formedness, PEM certs.
+    .OUTPUTS
+        Objects @{ File; Status (Ok|Warn|Error); Detail }.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ConfigDir,
+        [Parameter(Mandatory = $true)][string]$SchemaDir
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    $ConfigDir = (Resolve-Path -LiteralPath $ConfigDir).ProviderPath.TrimEnd('\', '/')
+    $map = [ordered]@{
+        'devbox.json'    = 'devbox.schema.json'
+        'kilo/kilo.jsonc' = 'kilo.schema.json'
+    }
+    $required = @('devbox.json')
+    foreach ($rel in $map.Keys) {
+        $file = Join-Path $ConfigDir $rel
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            if ($required -contains $rel) { $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = 'file is missing' }) }
+            else { $results.Add([pscustomobject]@{ File = $rel; Status = 'Warn'; Detail = 'file not present, skipped' }) }
+            continue
+        }
+        try { $doc = Read-DevBoxJsonFile -Path $file }
+        catch {
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = ('invalid JSON: ' + $_.Exception.Message) })
+            continue
+        }
+        $schemaPath = Join-Path $SchemaDir $map[$rel]
+        if (-not (Test-Path -LiteralPath $schemaPath -PathType Leaf)) {
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Warn'; Detail = ('schema ' + $map[$rel] + ' not found, only the syntax was checked') })
+            continue
+        }
+        try { $schema = Read-DevBoxJsonFile -Path $schemaPath }
+        catch {
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = ('schema ' + $map[$rel] + ' is not valid JSON: ' + $_.Exception.Message) })
+            continue
+        }
+        $errs = @(Test-JsonSchema -Instance $doc -Schema $schema)
+        if ($errs.Count -gt 0) {
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = ($errs -join '; ') })
+        }
+        else {
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Ok'; Detail = ('valid against ' + $map[$rel]) })
+        }
+    }
+    # Any other JSON/JSONC file: syntax only.
+    $mapped = @($map.Keys | ForEach-Object { [System.IO.Path]::GetFullPath((Join-Path $ConfigDir $_)) })
+    $others = @(Get-ChildItem -LiteralPath $ConfigDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.json' -or $_.Extension -eq '.jsonc' })
+    foreach ($f in $others) {
+        if ($mapped -contains [System.IO.Path]::GetFullPath($f.FullName)) { continue }
+        $rel = $f.FullName.Substring($ConfigDir.TrimEnd('\', '/').Length + 1)
+        try {
+            $null = Read-DevBoxJsonFile -Path $f.FullName
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Ok'; Detail = 'JSON syntax valid (no schema)' })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = ('invalid JSON: ' + $_.Exception.Message) })
+        }
+    }
+    # XML files (Maven settings must have a <settings> root).
+    $xmls = @(Get-ChildItem -LiteralPath $ConfigDir -Recurse -File -Filter '*.xml' -ErrorAction SilentlyContinue)
+    foreach ($f in $xmls) {
+        $rel = $f.FullName.Substring($ConfigDir.TrimEnd('\', '/').Length + 1)
+        $root = $null
+        if ($f.Name -eq 'settings.xml') { $root = 'settings' }
+        if ($f.Name -eq 'toolchains.xml') { $root = 'toolchains' }
+        $err = Test-XmlWellFormed -Path $f.FullName -ExpectedRoot $root
+        if ($err) { $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = ('invalid XML: ' + $err) }) }
+        else { $results.Add([pscustomobject]@{ File = $rel; Status = 'Ok'; Detail = 'XML well-formed' }) }
+    }
+    # Certificates (PEM).
+    $certDir = Join-Path $ConfigDir 'certs'
+    if (Test-Path -LiteralPath $certDir -PathType Container) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $certDir -File -Filter '*.crt' -ErrorAction SilentlyContinue)) {
+            $text = [System.IO.File]::ReadAllText($f.FullName)
+            if ($text -match '-----BEGIN CERTIFICATE-----' -and $text -match '-----END CERTIFICATE-----') {
+                $results.Add([pscustomobject]@{ File = ('certs/' + $f.Name); Status = 'Ok'; Detail = 'PEM certificate' })
+            }
+            else {
+                $results.Add([pscustomobject]@{ File = ('certs/' + $f.Name); Status = 'Error'; Detail = 'not a PEM certificate (export as Base-64 encoded X.509)' })
+            }
+        }
+    }
+    return $results.ToArray()
+}
+
+# ---------------------------------------------------------------------------------------------
+# Bundle verification
+# ---------------------------------------------------------------------------------------------
+function ConvertFrom-Sha256Sum {
+    <#
+    .SYNOPSIS
+        Parses a SHA256SUMS file ("<hex>  <name>" or "<hex> *<name>") into a hashtable name -> hash.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Text)
+    $h = @{}
+    foreach ($line in $Text) {
+        $m = [regex]::Match($line, '^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$')
+        if (-not $m.Success) { continue }
+        $name = $m.Groups[2].Value.Replace('\', '/')
+        if ($name.StartsWith('./')) { $name = $name.Substring(2) }
+        $h[$name] = $m.Groups[1].Value.ToLowerInvariant()
+    }
+    return $h
+}
+
+function Test-BundleHash {
+    <#
+    .SYNOPSIS
+        Checks files of the bundle against SHA256SUMS.
+    .DESCRIPTION
+        The .wsl image must be listed and match (fatal). Other listed files are checked too, except
+        config/ (filled in by IT) and the PowerShell files, which IT may re-sign with Authenticode
+        (a mismatch there is only a warning).
+    .OUTPUTS
+        Objects @{ File; Status; Detail }.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [Parameter(Mandatory = $true)][string]$WslFile
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    $sumsPath = Join-Path $BundleDir 'SHA256SUMS'
+    $wslName = [System.IO.Path]::GetFileName($WslFile)
+    if (-not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
+        $results.Add([pscustomobject]@{ File = 'SHA256SUMS'; Status = 'Error'; Detail = 'SHA256SUMS is missing from the bundle' })
+        return $results.ToArray()
+    }
+    $sums = ConvertFrom-Sha256Sum -Text ([System.IO.File]::ReadAllLines($sumsPath))
+    if (-not $sums.ContainsKey($wslName)) {
+        $results.Add([pscustomobject]@{ File = $wslName; Status = 'Error'; Detail = 'not listed in SHA256SUMS' })
+    }
+    foreach ($name in @($sums.Keys | Sort-Object)) {
+        if ($name -like 'config/*') { continue }
+        $path = $WslFile
+        if ($name -ne $wslName) { $path = Join-Path $BundleDir $name }
+        $isScript = ($name -like '*.ps1' -or $name -like '*.psm1' -or $name -like '*.psd1')
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            if ($name -eq $wslName) { $results.Add([pscustomobject]@{ File = $name; Status = 'Error'; Detail = 'file not found' }) }
+            else { $results.Add([pscustomobject]@{ File = $name; Status = 'Warn'; Detail = 'listed but not present' }) }
+            continue
+        }
+        $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -eq $sums[$name]) {
+            $results.Add([pscustomobject]@{ File = $name; Status = 'Ok'; Detail = 'SHA-256 matches' })
+        }
+        elseif ($isScript) {
+            $results.Add([pscustomobject]@{ File = $name; Status = 'Warn'; Detail = 'SHA-256 differs (expected if IT re-signed the script)' })
+        }
+        else {
+            $results.Add([pscustomobject]@{ File = $name; Status = 'Error'; Detail = ('SHA-256 mismatch: expected ' + $sums[$name] + ', got ' + $actual) })
+        }
+    }
+    return $results.ToArray()
+}
+
+function Find-SigstoreBundle {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$BundleDir, [Parameter(Mandatory = $true)][string]$WslFile)
+    $wslName = [System.IO.Path]::GetFileName($WslFile)
+    foreach ($candidate in @(($wslName + '.sigstore.json'), ([System.IO.Path]::GetFileNameWithoutExtension($wslName) + '.sigstore.json'))) {
+        $p = Join-Path $BundleDir $candidate
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+    }
+    return $null
+}
+
+function Test-BundleSignature {
+    <#
+    .SYNOPSIS
+        Verifies the cosign keyless bundle of the .wsl image when cosign is available.
+    .OUTPUTS
+        @{ Status = Ok|Warn|Error; Detail }
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [Parameter(Mandatory = $true)][string]$WslFile,
+        [AllowNull()]$Verification,
+        [switch]$RequireSignature
+    )
+    $failStatus = 'Warn'
+    if ($RequireSignature) { $failStatus = 'Error' }
+    $sigBundle = Find-SigstoreBundle -BundleDir $BundleDir -WslFile $WslFile
+    if (-not $sigBundle) {
+        return [pscustomobject]@{ Status = $failStatus; Detail = 'no .sigstore.json bundle found for the image: signature not verified' }
+    }
+    $cosign = Find-CosignExe -BundleDir $BundleDir
+    if (-not $cosign) {
+        return [pscustomobject]@{ Status = $failStatus; Detail = 'cosign.exe not found in the bundle folder or PATH: signature not verified (SHA-256 only)' }
+    }
+    $identity = Get-JsonProperty -Object $Verification -Name 'certificateIdentityRegexp' -Default '^https://github\.com/.+/\.github/workflows/release\.ya?ml@refs/tags/v.+$'
+    $issuer = Get-JsonProperty -Object $Verification -Name 'certificateOidcIssuer' -Default 'https://token.actions.githubusercontent.com'
+    $cosignArgs = @('verify-blob', '--bundle', $sigBundle, '--certificate-identity-regexp', $identity, '--certificate-oidc-issuer', $issuer)
+    $trustedRoot = Get-JsonProperty -Object $Verification -Name 'trustedRoot' -Default ''
+    if ($trustedRoot) {
+        $tr = $trustedRoot
+        if (-not [System.IO.Path]::IsPathRooted($tr)) { $tr = Join-Path $BundleDir $tr }
+        $cosignArgs += @('--trusted-root', $tr)
+    }
+    if ([bool](Get-JsonProperty -Object $Verification -Name 'offline' -Default $false)) { $cosignArgs += '--offline' }
+    $cosignArgs += $WslFile
+    $r = Invoke-CosignExe -Path $cosign -ArgumentList $cosignArgs
+    if ($r.ExitCode -eq 0) {
+        return [pscustomobject]@{ Status = 'Ok'; Detail = ('cosign verified ' + [System.IO.Path]::GetFileName($sigBundle)) }
+    }
+    return [pscustomobject]@{ Status = 'Error'; Detail = ('cosign verification FAILED: ' + (($r.Output | Select-Object -Last 3) -join ' ')) }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Pre-checks (#21)
+# ---------------------------------------------------------------------------------------------
+function Test-DevBoxPrerequisite {
+    <#
+    .SYNOPSIS
+        Runs the pre-checks and records results. Returns $true when installation can continue.
+    .DESCRIPTION
+        Never tries to fix anything that needs administrator rights: every failure ends with a
+        message for the IT team.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [string]$ScriptPath,
+        [string]$NetworkingMode
+    )
+    $ok = $true
+    $it = 'Ask your IT support to'
+    if (-not (Test-DevBoxIsWindows)) {
+        Add-DevBoxResult -Name 'Operating system' -Status Error -Detail 'this installer must run on Windows 10/11'
+        return $false
+    }
+    $build = Get-DevBoxWindowsBuild
+    if ($build -lt $script:MinWindowsBuild) {
+        Add-DevBoxResult -Name 'Windows build' -Status Error -Detail ("build $build is too old; WSL 2.4.4+ needs Windows 10 build $($script:MinWindowsBuild) (21H1, with KB5020030) or Windows 11. $it update Windows.")
+        $ok = $false
+    }
+    else {
+        Add-DevBoxResult -Name 'Windows build' -Status Ok -Detail ([string]$build)
+        if ($NetworkingMode -eq 'mirrored' -and $build -lt $script:MirroredNetworkingMinBuild) {
+            Add-DevBoxResult -Name 'Networking mode' -Status Warn -Detail ("networkingMode=mirrored needs Windows 11 22H2 (build $($script:MirroredNetworkingMinBuild)); WSL will fall back to NAT")
+        }
+    }
+    if (Test-DevBoxIsElevated) {
+        Add-DevBoxResult -Name 'Elevation' -Status Warn -Detail 'running as administrator is not needed; WSL distributions are registered per user, run this from a normal PowerShell window'
+    }
+    $policy = Get-DevBoxWslPolicy
+    if ($policy.ContainsKey('AllowWSL') -and [int]$policy['AllowWSL'] -eq 0) {
+        Add-DevBoxResult -Name 'WSL policy' -Status Error -Detail "WSL is disabled by group policy (HKLM\SOFTWARE\Policies\WSL AllowWSL=0). $it allow WSL for your account."
+        return $false
+    }
+    if ($policy.ContainsKey('AllowInboxWSL') -and [int]$policy['AllowInboxWSL'] -eq 0) {
+        Add-DevBoxResult -Name 'WSL policy' -Status Warn -Detail 'inbox WSL is disabled by policy; the WSL package (Store or MSI) is required'
+    }
+    if (-not (Test-DevBoxWslExePresent)) {
+        Add-DevBoxResult -Name 'WSL' -Status Error -Detail "wsl.exe not found. $it install WSL $($script:MinWslVersion) or later (Microsoft Store package or the MSI from github.com/microsoft/WSL/releases) and enable the Virtual Machine Platform feature."
+        return $false
+    }
+    $r = Invoke-WslExe -ArgumentList @('--version')
+    $ver = $null
+    if ($r.ExitCode -eq 0) { $ver = ConvertFrom-WslVersionOutput -Text $r.Output }
+    if ($null -eq $ver) {
+        Add-DevBoxResult -Name 'WSL version' -Status Error -Detail "only the legacy inbox WSL is present (wsl --version is not supported). $it deploy the WSL package $($script:MinWslVersion) or later."
+        return $false
+    }
+    if (-not (Test-VersionAtLeast -Version $ver -Minimum $script:MinWslVersion)) {
+        Add-DevBoxResult -Name 'WSL version' -Status Error -Detail ("WSL $ver is older than $($script:MinWslVersion) (needed for .wsl images and wsl --install --from-file). Run 'wsl --update' if allowed, or $it deploy a newer WSL package.")
+        $ok = $false
+    }
+    else {
+        Add-DevBoxResult -Name 'WSL version' -Status Ok -Detail ([string]$ver)
+    }
+    $default = Get-DevBoxLxssDefaultVersion
+    if ($default -ne 2) {
+        Add-DevBoxResult -Name 'WSL default version' -Status Error -Detail "the default WSL version is $default. Run 'wsl --set-default-version 2' (no admin needed), then start the installer again."
+        $ok = $false
+    }
+    else {
+        Add-DevBoxResult -Name 'WSL default version' -Status Ok -Detail '2'
+    }
+    $hv = Get-DevBoxHypervisorInfo
+    if ($hv.HypervisorPresent -eq $true) {
+        Add-DevBoxResult -Name 'Virtualization' -Status Ok -Detail 'hypervisor running'
+    }
+    elseif ($hv.FirmwareEnabled -eq $false) {
+        Add-DevBoxResult -Name 'Virtualization' -Status Error -Detail "hardware virtualization is disabled in the firmware. $it enable Intel VT-x / AMD-V in the BIOS/UEFI settings."
+        $ok = $false
+    }
+    elseif ($hv.FirmwareEnabled -eq $true) {
+        Add-DevBoxResult -Name 'Virtualization' -Status Error -Detail "no hypervisor is running. $it enable the Windows optional feature 'Virtual Machine Platform' (VirtualMachinePlatform) and reboot."
+        $ok = $false
+    }
+    else {
+        Add-DevBoxResult -Name 'Virtualization' -Status Warn -Detail 'could not be determined (WMI not readable); continuing'
+    }
+    if ($ScriptPath) {
+        $sig = Get-DevBoxScriptSignature -Path $ScriptPath
+        $detail = ('signature ' + $sig.Status + ', execution policy ' + $sig.ExecutionPolicy)
+        if ($sig.Signer) { $detail += ', signed by ' + $sig.Signer }
+        if ($sig.Status -eq 'Valid') {
+            Add-DevBoxResult -Name 'Script signature' -Status Ok -Detail $detail
+        }
+        elseif ($sig.Status -eq 'HashMismatch' -or $sig.Status -eq 'NotTrusted') {
+            Add-DevBoxResult -Name 'Script signature' -Status Error -Detail ($detail + '. The script was modified after signing or the signer is not trusted; get a fresh copy of the bundle.')
+            $ok = $false
+        }
+        else {
+            Add-DevBoxResult -Name 'Script signature' -Status Warn -Detail ($detail + '. Under an AllSigned policy IT must sign Install-DevBox.ps1 and DevBox.psm1 (see docs/poc/install-without-admin.md).')
+        }
+    }
+    return $ok
+}
+
+# ---------------------------------------------------------------------------------------------
+# .wslconfig merge (#30)
+# ---------------------------------------------------------------------------------------------
+function ConvertTo-WslConfigValue {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][AllowNull()]$Value)
+    if ($Value -is [bool]) {
+        if ($Value) { return 'true' }
+        return 'false'
+    }
+    return [string]$Value
+}
+
+function Merge-WslConfigContent {
+    <#
+    .SYNOPSIS
+        Merges keys into one section of a .wslconfig text, keeping every other line untouched.
+    .OUTPUTS
+        @{ Content = <new text>; Changes = @(@{ Key; OldValue; NewValue; Action = Added|Changed|Unchanged }) }
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Content,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Settings,
+        [string]$Section = 'wsl2'
+    )
+    $nl = "`r`n"
+    if ($Content -notmatch "`r`n" -and $Content -match "`n") { $nl = "`n" }
+    $lines = New-Object System.Collections.Generic.List[string]
+    if ($Content.Length -gt 0) { foreach ($l in ($Content -split "`r?`n")) { $lines.Add($l) } }
+    $endsWithNewline = ($Content.Length -gt 0 -and $Content.EndsWith("`n"))
+    if ($endsWithNewline) { $lines.RemoveAt($lines.Count - 1) }
+
+    $values = [ordered]@{}
+    foreach ($k in $Settings.Keys) { $values[[string]$k] = ConvertTo-WslConfigValue -Value $Settings[$k] }
+    $changes = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $current = $null
+    $sectionStart = -1
+    $sectionLastContent = -1
+    $inFirst = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        $sm = [regex]::Match($line, '^\s*\[\s*([^\]]+?)\s*\]')
+        if ($sm.Success) {
+            $current = $sm.Groups[1].Value
+            $inFirst = $false
+            if ($current -ieq $Section -and $sectionStart -lt 0) { $sectionStart = $i; $sectionLastContent = $i; $inFirst = $true }
+            continue
+        }
+        if ($null -eq $current -or $current -ine $Section) { continue }
+        # Missing keys are inserted after the last non-blank line of the first matching section.
+        if ($inFirst -and $line.Trim().Length -gt 0) { $sectionLastContent = $i }
+        $km = [regex]::Match($line, '^(?<indent>\s*)(?<key>[A-Za-z0-9_.]+)(?<sep>\s*=\s*)(?<value>.*?)(?<comment>\s+[#;].*)?$')
+        if (-not $km.Success) { continue }
+        $key = $km.Groups['key'].Value
+        $target = $null
+        foreach ($k in $values.Keys) { if ($k -ieq $key) { $target = $k; break } }
+        if ($null -eq $target) { continue }
+        $old = $km.Groups['value'].Value.Trim()
+        $new = $values[$target]
+        if ($old -ieq $new) {
+            if (-not $seen.ContainsKey($target)) { $changes.Add([pscustomobject]@{ Key = $target; OldValue = $old; NewValue = $new; Action = 'Unchanged' }) }
+        }
+        else {
+            $lines[$i] = $km.Groups['indent'].Value + $key + $km.Groups['sep'].Value + $new + $km.Groups['comment'].Value
+            $changes.Add([pscustomobject]@{ Key = $target; OldValue = $old; NewValue = $new; Action = 'Changed' })
+        }
+        $seen[$target] = $true
+    }
+    $missing = @($values.Keys | Where-Object { -not $seen.ContainsKey($_) })
+    if ($missing.Count -gt 0) {
+        $newLines = @(foreach ($k in $missing) { $k + '=' + $values[$k] })
+        if ($sectionStart -ge 0) {
+            $lines.InsertRange($sectionLastContent + 1, [string[]]$newLines)
+        }
+        else {
+            if ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim().Length -gt 0) { $lines.Add('') }
+            $lines.Add('[' + $Section + ']')
+            $lines.AddRange([string[]]$newLines)
+            $endsWithNewline = $true
+        }
+        foreach ($k in $missing) { $changes.Add([pscustomobject]@{ Key = $k; OldValue = $null; NewValue = $values[$k]; Action = 'Added' }) }
+    }
+    $text = ($lines.ToArray() -join $nl)
+    if ($endsWithNewline -or $Content.Length -eq 0) { $text += $nl }
+    return [pscustomobject]@{ Content = $text; Changes = $changes.ToArray() }
+}
+
+function Get-DevBoxWslConfigSetting {
+    <#
+    .SYNOPSIS
+        Builds the ordered [wsl2] keys to merge from the "wslconfig" object of devbox.json.
+    #>
+    [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    param([AllowNull()]$WslConfig)
+    $s = [ordered]@{}
+    $s['networkingMode'] = [string](Get-JsonProperty -Object $WslConfig -Name 'networkingMode' -Default 'mirrored')
+    $s['dnsTunneling'] = [bool](Get-JsonProperty -Object $WslConfig -Name 'dnsTunneling' -Default $true)
+    $s['autoProxy'] = [bool](Get-JsonProperty -Object $WslConfig -Name 'autoProxy' -Default $true)
+    $s['guiApplications'] = [bool](Get-JsonProperty -Object $WslConfig -Name 'guiApplications' -Default $false)
+    return $s
+}
+
+function Set-WslConfig {
+    <#
+    .SYNOPSIS
+        Merges keys into %UserProfile%\.wslconfig with a timestamped backup and a warning per changed value.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Settings,
+        [string]$Timestamp = (Get-Date -Format 'yyyyMMdd-HHmmss')
+    )
+    $exists = Test-Path -LiteralPath $Path -PathType Leaf
+    $content = ''
+    if ($exists) { $content = [System.IO.File]::ReadAllText($Path) }
+    $merge = Merge-WslConfigContent -Content $content -Settings $Settings
+    $todo = @($merge.Changes | Where-Object { $_.Action -ne 'Unchanged' })
+    if ($todo.Count -eq 0) {
+        Add-DevBoxResult -Name '.wslconfig' -Status Ok -Detail 'already up to date'
+        return $false
+    }
+    foreach ($c in $todo) {
+        if ($c.Action -eq 'Changed') {
+            Add-DevBoxResult -Name '.wslconfig' -Status Warn -Detail ('[wsl2] ' + $c.Key + ' changed from ' + $c.OldValue + ' to ' + $c.NewValue + ' (applies to all your WSL distributions)')
+        }
+        else {
+            Write-DevBoxLog -Message ('.wslconfig: [wsl2] ' + $c.Key + '=' + $c.NewValue + ' added') -Level Info
+        }
+    }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Merge [wsl2] keys ' + (($todo | ForEach-Object { $_.Key }) -join ', '))) { return $false }
+    if ($exists) {
+        $backup = $Path + '.devbox-' + $Timestamp + '.bak'
+        Copy-Item -LiteralPath $Path -Destination $backup -Force
+        Write-DevBoxLog -Message ('.wslconfig backup: ' + $backup) -Level Info
+    }
+    [System.IO.File]::WriteAllText($Path, $merge.Content, (New-Object System.Text.UTF8Encoding($false)))
+    Add-DevBoxResult -Name '.wslconfig' -Status Ok -Detail ('merged into ' + $Path + '; takes effect after "wsl --shutdown" (stops all distributions)')
+    return $true
+}
+
+# ---------------------------------------------------------------------------------------------
+# Config file (devbox.json) helpers
+# ---------------------------------------------------------------------------------------------
+function Resolve-DevBoxSetting {
+    <#
+    .SYNOPSIS
+        Combines devbox.json with the command-line overrides into one settings object.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()]$Config,
+        [string]$DistroName,
+        [string]$InstallDir,
+        [string]$UserName,
+        [string]$BundleVersion
+    )
+    $distro = Get-JsonProperty -Object $Config -Name 'distro'
+    $base = $DistroName
+    $versioned = [bool](Get-JsonProperty -Object $distro -Name 'versionedName' -Default $true)
+    if (-not $base) { $base = [string](Get-JsonProperty -Object $distro -Name 'name' -Default 'DevBox') }
+    else { $versioned = $false }
+    $name = $base
+    if ($versioned -and $BundleVersion) { $name = Get-VersionedDistroName -BaseName $base -Version $BundleVersion }
+    $dir = $InstallDir
+    if (-not $dir) { $dir = [string](Get-JsonProperty -Object $distro -Name 'installDir' -Default '%LOCALAPPDATA%\DevBox') }
+    $dir = [Environment]::ExpandEnvironmentVariables($dir)
+    $user = $UserName
+    if (-not $user) { $user = [string](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'user') -Name 'name' -Default '') }
+    $llm = Get-JsonProperty -Object $Config -Name 'llm'
+    return [pscustomobject]@{
+        BaseName = $base
+        Versioned = $versioned
+        Name = $name
+        InstallRoot = $dir
+        Location = (Join-Path $dir $name)
+        UserName = $user
+        WslConfigManaged = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'wslconfig') -Name 'manage' -Default $true)
+        WslConfig = (Get-DevBoxWslConfigSetting -WslConfig (Get-JsonProperty -Object $Config -Name 'wslconfig'))
+        SecretName = [string](Get-JsonProperty -Object $llm -Name 'apiKeySecretName' -Default 'llm-api-key')
+        ApiKeyEnvVar = [string](Get-JsonProperty -Object $llm -Name 'apiKeyEnvVar' -Default 'DEVBOX_LLM_API_KEY')
+        PromptForApiKey = [bool](Get-JsonProperty -Object $llm -Name 'promptForApiKey' -Default $true)
+        Verification = (Get-JsonProperty -Object $Config -Name 'verification')
+        RequireSignature = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'verification') -Name 'requireSignature' -Default $false)
+        SelfTest = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'selftest') -Name 'enabled' -Default $true)
+    }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Install / upgrade decision and install (#23, #41)
+# ---------------------------------------------------------------------------------------------
+function Get-DevBoxInstallPlan {
+    <#
+    .SYNOPSIS
+        Decides between Install, Upgrade and Reconfigure.
+    .DESCRIPTION
+        - Target name not registered and no other "<base>" or "<base>-<version>" distro: Install.
+        - Target name not registered but older "<base>[-x.y.z]" distros exist: Upgrade (side by
+          side under the versioned target name, migrate from the newest one).
+        - Target name registered with the same image version: Reconfigure (config only).
+        - Target name registered with another version (non-versioned naming): Upgrade to
+          "<base>-<version>" side by side, migrate from the existing one.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Settings,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Existing,
+        [Parameter(Mandatory = $true)][string]$BundleVersion,
+        [scriptblock]$GetVersion = { param($n) Get-DevBoxDistroVersion -Name $n }
+    )
+    $target = $Settings.Name
+    $base = $Settings.BaseName
+    $pattern = '^' + [regex]::Escape($base) + '(-\d+\.\d+\.\d+.*)?$'
+    if ($Existing -contains $target) {
+        $installed = & $GetVersion $target
+        if ($installed -eq $BundleVersion -or -not $installed) {
+            return [pscustomobject]@{ Mode = 'Reconfigure'; Name = $target; From = $null; InstalledVersion = $installed }
+        }
+        $newName = Get-VersionedDistroName -BaseName $base -Version $BundleVersion
+        if ($Existing -contains $newName) {
+            return [pscustomobject]@{ Mode = 'Reconfigure'; Name = $newName; From = $null; InstalledVersion = $BundleVersion }
+        }
+        return [pscustomobject]@{ Mode = 'Upgrade'; Name = $newName; From = $target; InstalledVersion = $installed }
+    }
+    $older = @($Existing | Where-Object { $_ -match $pattern -and $_ -ne $target })
+    if ($older.Count -gt 0) {
+        $sorted = @($older | Sort-Object -Property @{ Expression = {
+                    $m = [regex]::Match($_, '-(\d+)\.(\d+)\.(\d+)')
+                    if ($m.Success) { New-Object System.Version([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value) }
+                    else { New-Object System.Version(0, 0, 0) }
+                }
+            })
+        $from = $sorted[$sorted.Count - 1]
+        return [pscustomobject]@{ Mode = 'Upgrade'; Name = $target; From = $from; InstalledVersion = $null }
+    }
+    return [pscustomobject]@{ Mode = 'Install'; Name = $target; From = $null; InstalledVersion = $null }
+}
+
+function Install-DevBoxDistro {
+    <#
+    .SYNOPSIS
+        Registers the distro with wsl --install --from-file, falling back to wsl --import.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Location,
+        [Parameter(Mandatory = $true)][string]$WslFile
+    )
+    if (-not (Test-DevBoxDistroName -Name $Name)) { throw "Invalid distribution name '$Name' (allowed: letters, digits, '.', '_', '-')." }
+    if (-not $PSCmdlet.ShouldProcess($Name, "Install WSL distribution from $WslFile into $Location")) { return $false }
+    if (Test-Path -LiteralPath $Location) {
+        $content = @(Get-ChildItem -LiteralPath $Location -Force -ErrorAction SilentlyContinue)
+        if ($content.Count -gt 0) { throw "Install folder $Location is not empty. Choose another installDir or remove the folder." }
+    }
+    else {
+        $null = New-Item -ItemType Directory -Path $Location -Force
+    }
+    $r = Invoke-WslExe -ArgumentList @('--install', '--from-file', $WslFile, '--name', $Name, '--location', $Location, '--no-launch')
+    if ($r.ExitCode -eq 0) {
+        Add-DevBoxResult -Name 'Install' -Status Ok -Detail ("wsl --install --from-file registered $Name in $Location")
+        return $true
+    }
+    Write-DevBoxLog -Message ('wsl --install --from-file failed (exit ' + $r.ExitCode + '): ' + (($r.Output | Where-Object { $_ }) -join ' ')) -Level Warn
+    Write-DevBoxLog -Message 'Falling back to wsl --import' -Level Info
+    $r2 = Invoke-WslExe -ArgumentList @('--import', $Name, $Location, $WslFile, '--version', '2')
+    if ($r2.ExitCode -eq 0) {
+        Add-DevBoxResult -Name 'Install' -Status Ok -Detail ("wsl --import registered $Name in $Location")
+        return $true
+    }
+    Add-DevBoxResult -Name 'Install' -Status Error -Detail ('wsl --import failed (exit ' + $r2.ExitCode + '): ' + (($r2.Output | Where-Object { $_ }) -join ' '))
+    return $false
+}
+
+# ---------------------------------------------------------------------------------------------
+# Config, secret, user (#24, #25)
+# ---------------------------------------------------------------------------------------------
+function New-DevBoxConfigArchive {
+    <#
+    .SYNOPSIS
+        Writes a temporary tar with top-level config/ (and ide/ when present) using tar.exe.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ConfigDir,
+        [string]$IdeDir
+    )
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('devbox-config-' + [guid]::NewGuid().ToString('N') + '.tar')
+    if (-not $PSCmdlet.ShouldProcess($tmp, 'Create config archive')) { return $null }
+    $configFull = (Resolve-Path -LiteralPath $ConfigDir).ProviderPath.TrimEnd('\', '/')
+    $parent = Split-Path -Parent $configFull
+    $leaf = Split-Path -Leaf $configFull
+    $tarArgs = @('-c', '-f', $tmp, '--format', 'ustar')
+    if ($leaf -ne 'config') { $tarArgs += @('-s', ('#^' + $leaf + '#config#')) }
+    $tarArgs += @('-C', $parent, $leaf)
+    if ($IdeDir -and (Test-Path -LiteralPath $IdeDir -PathType Container)) {
+        $ideFull = (Resolve-Path -LiteralPath $IdeDir).ProviderPath.TrimEnd('\', '/')
+        $ideLeaf = Split-Path -Leaf $ideFull
+        if ($ideLeaf -ne 'ide') { $tarArgs += @('-s', ('#^' + $ideLeaf + '#ide#')) }
+        $tarArgs += @('-C', (Split-Path -Parent $ideFull), $ideLeaf)
+    }
+    $code = Invoke-TarExe -ArgumentList $tarArgs
+    if ($code -ne 0) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "tar.exe failed with exit code $code while packing $ConfigDir"
+    }
+    return $tmp
+}
+
+function Invoke-DevBoxApplyConfig {
+    <#
+    .SYNOPSIS
+        Streams config/ (and ide/) as a tar to "devbox apply-config" running as root. No mounts.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$ConfigDir,
+        [string]$IdeDir
+    )
+    if (-not $PSCmdlet.ShouldProcess($Name, 'Apply config from ' + $ConfigDir + ' (devbox apply-config)')) { return $false }
+    $tar = New-DevBoxConfigArchive -ConfigDir $ConfigDir -IdeDir $IdeDir
+    try {
+        $code = Invoke-WslWithInput -ArgumentList @('-d', $Name, '-u', 'root', '--', 'devbox', 'apply-config') -InputFile $tar
+    }
+    finally {
+        if ($tar) { Remove-Item -LiteralPath $tar -Force -ErrorAction SilentlyContinue }
+    }
+    if ($code -eq 0) {
+        Add-DevBoxResult -Name 'Apply config' -Status Ok -Detail 'certificates, Maven and Kilo configuration applied'
+        return $true
+    }
+    Add-DevBoxResult -Name 'Apply config' -Status Error -Detail ("devbox apply-config failed with exit code $code")
+    return $false
+}
+
+function ConvertFrom-DevBoxSecureString {
+    <#
+    .SYNOPSIS
+        Returns the UTF-8 bytes of a SecureString (the caller must clear the array).
+    #>
+    [CmdletBinding()]
+    [OutputType([byte[]], [object[]])]
+    param([Parameter(Mandatory = $true)][securestring]$Secure)
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try {
+        $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        return , ([System.Text.Encoding]::UTF8.GetBytes($plain))
+    }
+    finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+}
+
+function Set-DevBoxSecret {
+    <#
+    .SYNOPSIS
+        Stores a secret with "devbox set-secret <name>", the value going through stdin only.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$SecretName,
+        [Parameter(Mandatory = $true)][securestring]$Value
+    )
+    if ($SecretName -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid secret name '$SecretName'." }
+    if (-not $PSCmdlet.ShouldProcess($Name, "Store secret '$SecretName' (devbox set-secret)")) { return $false }
+    $bytes = ConvertFrom-DevBoxSecureString -Secure $Value
+    try {
+        $code = Invoke-WslWithInput -ArgumentList @('-d', $Name, '-u', 'root', '--', 'devbox', 'set-secret', $SecretName) -InputBytes $bytes
+    }
+    finally {
+        if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
+    }
+    if ($code -eq 0) {
+        Add-DevBoxResult -Name 'Secret' -Status Ok -Detail ("'$SecretName' stored for the default user only")
+        return $true
+    }
+    Add-DevBoxResult -Name 'Secret' -Status Error -Detail ("devbox set-secret $SecretName failed with exit code $code")
+    return $false
+}
+
+function Get-DevBoxApiKey {
+    <#
+    .SYNOPSIS
+        Returns the API key from -ApiKey, the environment variable, or an interactive prompt.
+    #>
+    [CmdletBinding()]
+    [OutputType([securestring])]
+    param(
+        [securestring]$ApiKey,
+        [string]$EnvVar,
+        [bool]$Prompt = $true
+    )
+    if ($null -ne $ApiKey -and $ApiKey.Length -gt 0) { return $ApiKey }
+    if ($EnvVar) {
+        $v = [Environment]::GetEnvironmentVariable($EnvVar)
+        if ($v) {
+            $s = New-Object System.Security.SecureString
+            foreach ($ch in $v.ToCharArray()) { $s.AppendChar($ch) }
+            $s.MakeReadOnly()
+            return $s
+        }
+    }
+    if ($Prompt -and (Test-DevBoxInteractive)) {
+        $s = Read-DevBoxSecret -Prompt 'LLM API key (input hidden, leave empty to skip)'
+        if ($null -ne $s -and $s.Length -gt 0) { return $s }
+    }
+    return $null
+}
+
+function Invoke-DevBoxCreateUser {
+    <#
+    .SYNOPSIS
+        Creates the default non-root user (devbox create-user) and terminates the distro so wsl.conf applies.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$UserName
+    )
+    if ($UserName -notmatch $script:LinuxUserPattern) { throw "Invalid Linux user name '$UserName'." }
+    if (-not $PSCmdlet.ShouldProcess($Name, "Create default user '$UserName' (devbox create-user)")) { return $false }
+    $r = Invoke-WslExe -ArgumentList @('-d', $Name, '-u', 'root', '--', 'devbox', 'create-user', $UserName)
+    if ($r.ExitCode -ne 0) {
+        Add-DevBoxResult -Name 'Default user' -Status Error -Detail ("devbox create-user $UserName failed (exit $($r.ExitCode)): " + (($r.Output | Select-Object -Last 3) -join ' '))
+        return $false
+    }
+    Add-DevBoxResult -Name 'Default user' -Status Ok -Detail ("$UserName created, root login locked")
+    return $true
+}
+
+function Stop-DevBoxDistro {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([Parameter(Mandatory = $true)][string]$Name)
+    if (-not $PSCmdlet.ShouldProcess($Name, 'wsl --terminate')) { return }
+    $null = Invoke-WslExe -ArgumentList @('--terminate', $Name)
+}
+
+# ---------------------------------------------------------------------------------------------
+# Migration (#41)
+# ---------------------------------------------------------------------------------------------
+function Get-DevBoxDefaultUser {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $r = Invoke-WslExe -ArgumentList @('-d', $Name, '--', 'id', '-un')
+    if ($r.ExitCode -ne 0) { return $null }
+    $u = @($r.Output | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 1
+    if ($u) { return $u.Trim() }
+    return $null
+}
+
+function Get-DevBoxMigrationCommand {
+    <#
+    .SYNOPSIS
+        Builds the cmd.exe pipeline copying the old home into the new one (byte exact, no mounts).
+    .DESCRIPTION
+        The home directory holds the Git configuration (~/.gitconfig, ~/.config/git) and the Maven
+        cache (~/.m2/repository). ~/.m2/settings.xml is excluded: the new managed one wins.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$From,
+        [Parameter(Mandatory = $true)][string]$To,
+        [Parameter(Mandatory = $true)][string]$FromUser,
+        [Parameter(Mandatory = $true)][string]$ToUser
+    )
+    foreach ($n in @($From, $To)) { if (-not (Test-DevBoxDistroName -Name $n)) { throw "Invalid distribution name '$n'." } }
+    foreach ($u in @($FromUser, $ToUser)) { if ($u -notmatch $script:LinuxUserPattern) { throw "Invalid user name '$u'." } }
+    $src = 'wsl.exe -d ' + $From + ' -u root -- tar -C /home/' + $FromUser + ' --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - .'
+    $dst = 'wsl.exe -d ' + $To + ' -u root -- tar -C /home/' + $ToUser + ' --numeric-owner -xpf -'
+    return ($src + ' | ' + $dst)
+}
+
+function Invoke-DevBoxMigration {
+    <#
+    .SYNOPSIS
+        Copies home, Git config and ~/.m2/repository from the old distro to the new one, then offers
+        to unregister the old distro after confirmation.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$From,
+        [Parameter(Mandatory = $true)][string]$To,
+        [switch]$RemoveOld,
+        [switch]$Force
+    )
+    $existing = @(Get-WslDistribution)
+    foreach ($n in @($From, $To)) {
+        if ($existing -notcontains $n) {
+            Add-DevBoxResult -Name 'Migrate' -Status Error -Detail ("distribution '$n' is not registered")
+            return $false
+        }
+    }
+    if ($From -eq $To) { throw 'Source and target distributions are the same.' }
+    $fromUser = Get-DevBoxDefaultUser -Name $From
+    $toUser = Get-DevBoxDefaultUser -Name $To
+    if (-not $fromUser -or $fromUser -eq 'root' -or -not $toUser -or $toUser -eq 'root') {
+        Add-DevBoxResult -Name 'Migrate' -Status Error -Detail ("cannot find the non-root default users (old: '$fromUser', new: '$toUser')")
+        return $false
+    }
+    $cmd = Get-DevBoxMigrationCommand -From $From -To $To -FromUser $fromUser -ToUser $toUser
+    if (-not $PSCmdlet.ShouldProcess($To, "Copy /home/$fromUser of $From into /home/$toUser")) { return $false }
+    Write-DevBoxLog -Message ('Copying home from ' + $From + ' to ' + $To + ' (Git config, Maven repository, projects)...') -Level Info
+    $code = Invoke-CmdExe -CommandLine $cmd
+    if ($code -ne 0) {
+        Add-DevBoxResult -Name 'Migrate' -Status Error -Detail ("copy pipeline failed with exit code $code; the old distribution is untouched")
+        return $false
+    }
+    $r = Invoke-WslExe -ArgumentList @('-d', $To, '-u', 'root', '--', 'chown', '-R', ($toUser + ':'), ('/home/' + $toUser))
+    if ($r.ExitCode -ne 0) {
+        Add-DevBoxResult -Name 'Migrate' -Status Warn -Detail ("files copied but chown failed (exit $($r.ExitCode))")
+    }
+    else {
+        Add-DevBoxResult -Name 'Migrate' -Status Ok -Detail ("home of $fromUser in $From copied to $toUser in $To")
+    }
+    if ($RemoveOld) {
+        $null = Uninstall-DevBoxDistro -Name $From -Force:$Force
+    }
+    else {
+        Write-DevBoxLog -Message ("The old distribution '$From' was kept. Remove it later with: .\Install-DevBox.ps1 -Uninstall -DistroName $From") -Level Info
+    }
+    return $true
+}
+
+function Uninstall-DevBoxDistro {
+    <#
+    .SYNOPSIS
+        Unregisters a distribution after confirmation (all its data is deleted).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [switch]$Force
+    )
+    $existing = @(Get-WslDistribution)
+    if ($existing -notcontains $Name) {
+        Add-DevBoxResult -Name 'Uninstall' -Status Warn -Detail ("distribution '$Name' is not registered")
+        return $false
+    }
+    if (-not $PSCmdlet.ShouldProcess($Name, 'wsl --unregister (deletes the distribution and ALL its files)')) { return $false }
+    if (-not $Force -and -not $PSCmdlet.ShouldContinue("Unregister '$Name'? Every file inside it (home, projects, Maven cache) is deleted permanently.", 'Confirm removal')) {
+        Write-DevBoxLog -Message ("Kept '$Name'.") -Level Info
+        return $false
+    }
+    $r = Invoke-WslExe -ArgumentList @('--unregister', $Name)
+    if ($r.ExitCode -eq 0) {
+        Add-DevBoxResult -Name 'Uninstall' -Status Ok -Detail ("$Name unregistered")
+        return $true
+    }
+    Add-DevBoxResult -Name 'Uninstall' -Status Error -Detail ("wsl --unregister $Name failed (exit $($r.ExitCode))")
+    return $false
+}
+
+# ---------------------------------------------------------------------------------------------
+# Self-test (#26)
+# ---------------------------------------------------------------------------------------------
+function ConvertFrom-DevBoxSelfTestOutput {
+    <#
+    .SYNOPSIS
+        Parses the JSON printed by "devbox selftest --json" ({"ok": bool, "checks": [...]}).
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Text)
+    $joined = (@($Text) -join "`n")
+    $start = $joined.IndexOf('{')
+    $end = $joined.LastIndexOf('}')
+    if ($start -lt 0 -or $end -le $start) { return $null }
+    try { return (ConvertFrom-Json -InputObject $joined.Substring($start, $end - $start + 1)) }
+    catch { return $null }
+}
+
+function Invoke-DevBoxSelfTest {
+    <#
+    .SYNOPSIS
+        Windows-side checks plus "devbox selftest --json" in the distro. Results go to the summary.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$ExpectedVersion,
+        [System.Collections.IDictionary]$WslConfigSettings,
+        [string]$WslConfigPath
+    )
+    $ok = $true
+    $list = Invoke-WslExe -ArgumentList @('--list', '--verbose')
+    $row = @(ConvertFrom-WslListOutput -Text $list.Output -Detailed | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1
+    if (-not $row) {
+        Add-DevBoxResult -Name 'Self-test: registered' -Status Error -Detail ("$Name not found in wsl --list")
+        return $false
+    }
+    if ($row.Version -ne 2) {
+        Add-DevBoxResult -Name 'Self-test: WSL 2' -Status Error -Detail ("$Name runs as WSL $($row.Version)")
+        $ok = $false
+    }
+    else { Add-DevBoxResult -Name 'Self-test: WSL 2' -Status Ok -Detail $Name }
+    $idr = Invoke-WslExe -ArgumentList @('-d', $Name, '--', 'id', '-u')
+    $uid = (@($idr.Output | Where-Object { $_ -match '^\s*\d+\s*$' }) | Select-Object -First 1)
+    if ($idr.ExitCode -ne 0 -or -not $uid -or [int]$uid -eq 0) {
+        Add-DevBoxResult -Name 'Self-test: default user' -Status Error -Detail 'default user is root or unknown'
+        $ok = $false
+    }
+    else { Add-DevBoxResult -Name 'Self-test: default user' -Status Ok -Detail ('uid ' + $uid.Trim()) }
+    if ($ExpectedVersion) {
+        $v = Get-DevBoxDistroVersion -Name $Name
+        if ($v -eq $ExpectedVersion) { Add-DevBoxResult -Name 'Self-test: image version' -Status Ok -Detail $v }
+        else { Add-DevBoxResult -Name 'Self-test: image version' -Status Warn -Detail ("expected $ExpectedVersion, found '$v'") }
+    }
+    if ($WslConfigSettings -and $WslConfigPath) {
+        $content = ''
+        if (Test-Path -LiteralPath $WslConfigPath -PathType Leaf) { $content = [System.IO.File]::ReadAllText($WslConfigPath) }
+        $m = Merge-WslConfigContent -Content $content -Settings $WslConfigSettings
+        $diff = @($m.Changes | Where-Object { $_.Action -ne 'Unchanged' })
+        if ($diff.Count -eq 0) { Add-DevBoxResult -Name 'Self-test: .wslconfig' -Status Ok -Detail 'expected [wsl2] keys present' }
+        else { Add-DevBoxResult -Name 'Self-test: .wslconfig' -Status Warn -Detail ('differs for: ' + (($diff | ForEach-Object { $_.Key }) -join ', ')) }
+    }
+    $st = Invoke-WslExe -ArgumentList @('-d', $Name, '--', 'devbox', 'selftest', '--json')
+    $json = ConvertFrom-DevBoxSelfTestOutput -Text $st.Output
+    if ($null -eq $json) {
+        Add-DevBoxResult -Name 'Self-test: devbox selftest' -Status Error -Detail ("no JSON result (exit $($st.ExitCode))")
+        return $false
+    }
+    $checks = Get-JsonProperty -Object $json -Name 'checks' -Default @()
+    foreach ($c in @($checks)) {
+        $status = 'Error'
+        if ([bool](Get-JsonProperty -Object $c -Name 'ok' -Default $false)) { $status = 'Ok' }
+        Add-DevBoxResult -Name ('Self-test: ' + [string](Get-JsonProperty -Object $c -Name 'name' -Default '?')) -Status $status -Detail ([string](Get-JsonProperty -Object $c -Name 'detail' -Default ''))
+    }
+    if (-not [bool](Get-JsonProperty -Object $json -Name 'ok' -Default $false) -or $st.ExitCode -ne 0) { $ok = $false }
+    return $ok
+}
+
+# ---------------------------------------------------------------------------------------------
+# Orchestration (#27)
+# ---------------------------------------------------------------------------------------------
+function Find-DevBoxImage {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$BundleDir, [string]$WslFile)
+    if ($WslFile) {
+        if (-not (Test-Path -LiteralPath $WslFile -PathType Leaf)) { throw "Image file not found: $WslFile" }
+        return (Resolve-Path -LiteralPath $WslFile).ProviderPath
+    }
+    $found = @(Get-ChildItem -LiteralPath $BundleDir -File -Filter 'toolbox-wsl-*.wsl' -ErrorAction SilentlyContinue)
+    if ($found.Count -eq 0) { throw "No toolbox-wsl-<version>.wsl image found in $BundleDir." }
+    if ($found.Count -gt 1) { throw ("Several images found in " + $BundleDir + ": " + (($found | ForEach-Object { $_.Name }) -join ', ') + '. Use -WslFile.') }
+    return $found[0].FullName
+}
+
+function Resolve-DevBoxExistingName {
+    <#
+    .SYNOPSIS
+        Finds the registered distro to act on for -ConfigOnly / -Uninstall: the exact name, else the
+        newest "<base>-<version>" one.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [string]$ExactName,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Existing
+    )
+    if ($ExactName) {
+        if ($Existing -contains $ExactName) { return $ExactName }
+        return $null
+    }
+    if ($Existing -contains $BaseName) { return $BaseName }
+    $plan = Get-DevBoxInstallPlan -Settings ([pscustomobject]@{ Name = ($BaseName + '-0.0.0-none'); BaseName = $BaseName }) -Existing $Existing -BundleVersion '0.0.0' -GetVersion { param($n) $null = $n; $null }
+    return $plan.From
+}
+
+function Invoke-DevBoxInstaller {
+    <#
+    .SYNOPSIS
+        Entry point used by Install-DevBox.ps1. Returns the process exit code
+        (0 success, 1 failure, 2 pre-check or validation failure).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [string]$ScriptPath,
+        [string]$LogDir,
+        [string]$WslFile,
+        [string]$ConfigDir,
+        [string]$DistroName,
+        [string]$InstallDir,
+        [string]$UserName,
+        [securestring]$ApiKey,
+        [switch]$RequireSignature,
+        [switch]$ConfigOnly,
+        [switch]$Uninstall,
+        [switch]$Migrate,
+        [string]$From,
+        [switch]$SkipMigration,
+        [switch]$SkipSelfTest,
+        [switch]$NoWslConfig,
+        [switch]$Force
+    )
+    if (-not $LogDir) { $LogDir = $BundleDir }
+    $null = Initialize-DevBoxLog -Directory $LogDir
+    $whatIf = [bool]$WhatIfPreference
+    $mode = 'Install'
+    if ($Uninstall) { $mode = 'Uninstall' } elseif ($Migrate) { $mode = 'Migrate' } elseif ($ConfigOnly) { $mode = 'ConfigOnly' }
+    Write-DevBoxLog -Message ("Install-DevBox: mode $mode, bundle $BundleDir" + $(if ($whatIf) { ' (WhatIf: no change is made)' } else { '' })) -Level Step
+    if (-not $ConfigDir) { $ConfigDir = Join-Path $BundleDir 'config' }
+    $schemaDir = Join-Path $BundleDir 'schemas'
+    $devboxJson = Join-Path $ConfigDir 'devbox.json'
+    $config = $null
+    if (Test-Path -LiteralPath $devboxJson -PathType Leaf) {
+        try { $config = Read-DevBoxJsonFile -Path $devboxJson }
+        catch { Add-DevBoxResult -Name 'devbox.json' -Status Error -Detail $_.Exception.Message }
+    }
+
+    if ($Uninstall) {
+        $settings = Resolve-DevBoxSetting -Config $config
+        $existing = @(Get-WslDistribution)
+        $name = Resolve-DevBoxExistingName -BaseName $settings.BaseName -ExactName $DistroName -Existing $existing
+        if (-not $name) {
+            Add-DevBoxResult -Name 'Uninstall' -Status Error -Detail ('no matching distribution found; registered: ' + ($existing -join ', ') + '. Use -DistroName.')
+            $null = Write-DevBoxSummary
+            return 1
+        }
+        $done = Uninstall-DevBoxDistro -Name $name -Force:$Force
+        $null = Write-DevBoxSummary
+        if ($done -or $whatIf) { return 0 }
+        return 1
+    }
+
+    # Config validation (#22) first: a bad config stops everything before any change.
+    Write-DevBoxLog -Message 'Validating the config folder' -Level Step
+    if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) {
+        Add-DevBoxResult -Name 'Config folder' -Status Error -Detail ("not found: $ConfigDir")
+        $null = Write-DevBoxSummary
+        return 2
+    }
+    $configOk = $true
+    foreach ($r in (Test-DevBoxConfigFolder -ConfigDir $ConfigDir -SchemaDir $schemaDir)) {
+        Add-DevBoxResult -Name ('config/' + $r.File) -Status $r.Status -Detail $r.Detail
+        if ($r.Status -eq 'Error') { $configOk = $false }
+    }
+    if (-not $configOk) {
+        $null = Write-DevBoxSummary -Title 'Config validation failed: fix the files above, nothing was changed'
+        return 2
+    }
+
+    $wsl = $null
+    $bundleVersion = $null
+    if (-not $ConfigOnly -and -not $Migrate) {
+        try { $wsl = Find-DevBoxImage -BundleDir $BundleDir -WslFile $WslFile }
+        catch {
+            Add-DevBoxResult -Name 'Image' -Status Error -Detail $_.Exception.Message
+            $null = Write-DevBoxSummary
+            return 2
+        }
+        $bundleVersion = Get-BundleVersionFromFileName -FileName $wsl
+        if (-not $bundleVersion) {
+            Add-DevBoxResult -Name 'Image' -Status Error -Detail ('cannot read the version from the file name ' + [System.IO.Path]::GetFileName($wsl) + ' (expected toolbox-wsl-<version>.wsl)')
+            $null = Write-DevBoxSummary
+            return 2
+        }
+    }
+    $settings = Resolve-DevBoxSetting -Config $config -DistroName $DistroName -InstallDir $InstallDir -UserName $UserName -BundleVersion $bundleVersion
+    if (-not (Test-DevBoxDistroName -Name $settings.BaseName)) {
+        Add-DevBoxResult -Name 'Distro name' -Status Error -Detail ("'" + $settings.BaseName + "' is not a valid distribution name")
+        $null = Write-DevBoxSummary
+        return 2
+    }
+
+    # Pre-checks (#21).
+    Write-DevBoxLog -Message 'Checking this computer' -Level Step
+    $preOk = Test-DevBoxPrerequisite -ScriptPath $ScriptPath -NetworkingMode ([string]$settings.WslConfig['networkingMode'])
+    if (-not $preOk) {
+        $null = Write-DevBoxSummary -Title 'Pre-checks failed: nothing was changed'
+        return 2
+    }
+
+    $existing = @(Get-WslDistribution)
+
+    if ($Migrate) {
+        if (-not $From) { throw '-Migrate needs -From <old distribution name>.' }
+        $to = Resolve-DevBoxExistingName -BaseName $settings.BaseName -ExactName $DistroName -Existing @($existing | Where-Object { $_ -ne $From })
+        if (-not $to) {
+            Add-DevBoxResult -Name 'Migrate' -Status Error -Detail 'target distribution not found; use -DistroName <new name>'
+            $null = Write-DevBoxSummary
+            return 1
+        }
+        $migrated = Invoke-DevBoxMigration -From $From -To $to -RemoveOld -Force:$Force
+        $null = Write-DevBoxSummary
+        if ($migrated -or $whatIf) { return 0 }
+        return 1
+    }
+
+    $isNew = $false
+    $oldUser = $null
+    if ($ConfigOnly) {
+        $name = Resolve-DevBoxExistingName -BaseName $settings.BaseName -ExactName $DistroName -Existing $existing
+        if (-not $name) {
+            Add-DevBoxResult -Name 'ConfigOnly' -Status Error -Detail ('no installed distribution found for ' + $settings.BaseName + '; install it first')
+            $null = Write-DevBoxSummary
+            return 1
+        }
+        $plan = [pscustomobject]@{ Mode = 'Reconfigure'; Name = $name; From = $null; InstalledVersion = $null }
+    }
+    else {
+        # Bundle verification (#22).
+        Write-DevBoxLog -Message 'Verifying the bundle' -Level Step
+        $bundleOk = $true
+        foreach ($r in (Test-BundleHash -BundleDir $BundleDir -WslFile $wsl)) {
+            Add-DevBoxResult -Name ('SHA-256 ' + $r.File) -Status $r.Status -Detail $r.Detail
+            if ($r.Status -eq 'Error') { $bundleOk = $false }
+        }
+        $sig = Test-BundleSignature -BundleDir $BundleDir -WslFile $wsl -Verification $settings.Verification -RequireSignature:($RequireSignature -or $settings.RequireSignature)
+        Add-DevBoxResult -Name 'Signature' -Status $sig.Status -Detail $sig.Detail
+        if ($sig.Status -eq 'Error') { $bundleOk = $false }
+        if (-not $bundleOk) {
+            $null = Write-DevBoxSummary -Title 'Bundle verification failed: nothing was installed'
+            return 2
+        }
+
+        $plan = Get-DevBoxInstallPlan -Settings $settings -Existing $existing -BundleVersion $bundleVersion
+        Write-DevBoxLog -Message ('Plan: ' + $plan.Mode + ' ' + $plan.Name + $(if ($plan.From) { ' (from ' + $plan.From + ')' } else { '' })) -Level Step
+        if ($plan.Mode -ne 'Reconfigure') {
+            if ($plan.From) { $oldUser = Get-DevBoxDefaultUser -Name $plan.From }
+            $location = Join-Path $settings.InstallRoot $plan.Name
+            $installed = Install-DevBoxDistro -Name $plan.Name -Location $location -WslFile $wsl
+            if (-not $installed -and -not $whatIf) {
+                $null = Write-DevBoxSummary -Title 'Installation failed'
+                return 1
+            }
+            $isNew = $true
+        }
+    }
+    $name = $plan.Name
+
+    # .wslconfig (#30).
+    $wslConfigPath = Join-Path (Get-DevBoxHomeDirectory) '.wslconfig'
+    if ($settings.WslConfigManaged -and -not $NoWslConfig) {
+        $null = Set-WslConfig -Path $wslConfigPath -Settings $settings.WslConfig
+    }
+
+    # Default user (#25) before the config so that ~/.m2 of that user is populated.
+    if ($isNew) {
+        $user = $settings.UserName
+        if (-not $user -and $oldUser -and $oldUser -ne 'root') { $user = $oldUser }
+        if (-not $user) { $user = ConvertTo-DevBoxUserName -Name ([string]$env:USERNAME) }
+        Write-DevBoxLog -Message ('Creating the default user ' + $user) -Level Step
+        $created = Invoke-DevBoxCreateUser -Name $name -UserName $user
+        if (-not $created -and -not $whatIf) {
+            $null = Write-DevBoxSummary -Title 'User creation failed'
+            return 1
+        }
+    }
+
+    # Config and secret (#24).
+    Write-DevBoxLog -Message 'Applying the configuration (no Windows drive is mounted)' -Level Step
+    $ideDir = Join-Path $BundleDir 'ide'
+    $applied = Invoke-DevBoxApplyConfig -Name $name -ConfigDir $ConfigDir -IdeDir $ideDir
+    if (-not $applied -and -not $whatIf) {
+        $null = Write-DevBoxSummary -Title 'Configuration failed'
+        return 1
+    }
+    if (-not $whatIf) {
+        $key = Get-DevBoxApiKey -ApiKey $ApiKey -EnvVar $settings.ApiKeyEnvVar -Prompt $settings.PromptForApiKey
+        if ($null -ne $key) {
+            $null = Set-DevBoxSecret -Name $name -SecretName $settings.SecretName -Value $key
+        }
+        else {
+            Add-DevBoxResult -Name 'Secret' -Status Warn -Detail ('no LLM API key given; Kilo cannot reach the LLM. Set ' + $settings.ApiKeyEnvVar + ' or use -ApiKey, then run with -ConfigOnly')
+        }
+    }
+    else {
+        Write-DevBoxLog -Message ('What if: store the LLM API key with devbox set-secret ' + $settings.SecretName + ' (asked interactively if not given)') -Level Info
+    }
+    Stop-DevBoxDistro -Name $name
+
+    # Upgrade migration (#41).
+    if ($plan.Mode -eq 'Upgrade' -and $plan.From -and -not $SkipMigration) {
+        Write-DevBoxLog -Message ('Migrating data from ' + $plan.From) -Level Step
+        if ($whatIf) {
+            Write-DevBoxLog -Message ('What if: copy the home of ' + $plan.From + ' (Git config, ~/.m2/repository) into ' + $name + ', then offer to unregister ' + $plan.From) -Level Info
+        }
+        else {
+            $null = Invoke-DevBoxMigration -From $plan.From -To $name -RemoveOld -Force:$Force
+        }
+    }
+
+    # Self-test (#26).
+    $testOk = $true
+    if (-not $SkipSelfTest -and $settings.SelfTest -and -not $whatIf) {
+        Write-DevBoxLog -Message 'Self-test' -Level Step
+        $wslSettings = $null
+        if ($settings.WslConfigManaged -and -not $NoWslConfig) { $wslSettings = $settings.WslConfig }
+        $testOk = Invoke-DevBoxSelfTest -Name $name -ExpectedVersion $bundleVersion -WslConfigSettings $wslSettings -WslConfigPath $wslConfigPath
+    }
+    $allOk = Write-DevBoxSummary
+    if ($allOk -and $testOk) {
+        Write-DevBoxLog -Message ("Done. Start it with: wsl -d $name") -Level Ok
+        return 0
+    }
+    return 1
+}
+
+Export-ModuleMember -Function *-*
