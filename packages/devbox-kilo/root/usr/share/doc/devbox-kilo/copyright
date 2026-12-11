@@ -1,0 +1,7 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: kilo
+Source: https://github.com/Kilo-Org/kilocode
+
+Files: opt/kilo/*
+Copyright: Kilo Code contributors
+License: MIT (see opt/kilo/licenses)

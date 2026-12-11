@@ -1,0 +1,11 @@
+Package: devbox-kilo
+Version: @VERSION@
+Architecture: amd64
+Maintainer: DevBox maintainers <devbox-maintainers@example.invalid>
+Section: devel
+Priority: optional
+Depends: devbox-base, libc6
+Description: developer toolbox Kilo Code CLI @KILO_VERSION@
+ The self-contained Kilo CLI release binary (verified by SHA-256 at build time) in
+ /opt/kilo with /usr/bin/kilo, and product telemetry disabled system-wide
+ (KILO_TELEMETRY_LEVEL=off in /etc/environment and /etc/profile.d).

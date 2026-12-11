@@ -1,0 +1,12 @@
+Package: devbox-java
+Version: @VERSION@
+Architecture: amd64
+Maintainer: DevBox maintainers <devbox-maintainers@example.invalid>
+Section: devel
+Priority: optional
+Depends: devbox-base, libc6, zlib1g, fontconfig
+Description: developer toolbox Java toolchain: Temurin JDK 8, 17, 21 and Maven
+ Eclipse Temurin JDK @TEMURIN8_VERSION@, @TEMURIN17_VERSION@ and @TEMURIN21_VERSION@ under
+ /usr/lib/jvm/temurin-{8,17,21} (21 is the default through update-alternatives),
+ Apache Maven @MAVEN_VERSION@ in /opt/maven, the global Maven toolchains.xml and the
+ `jdk` switcher. All binaries are verified by SHA-256 at build time.

@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/djguiaume/wsl2-ubuntu-java-kilocode/schemas/kilo.schema.json",
+  "title": "Bundle config/kilo/kilo.jsonc",
+  "description": "Validation of the managed Kilo configuration before install (strip // and /* */ comments and trailing commas first: the file is JSONC). Deliberately permissive: unknown keys are allowed because the Kilo configuration evolves quickly (the authoritative editor schema is https://app.kilo.ai/config.json). The keys the toolbox relies on are typed. See docs/kilo-config.md.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "$schema": { "type": "string" },
+    "model": { "$ref": "#/$defs/modelRef" },
+    "small_model": { "$ref": "#/$defs/modelRef" },
+    "provider": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+      "additionalProperties": { "$ref": "#/$defs/provider" }
+    },
+    "enabled_providers": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+    "disabled_providers": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+    "permission": { "$ref": "#/$defs/permission" },
+    "instructions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "mcp": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/mcpLocal" },
+          { "$ref": "#/$defs/mcpRemote" },
+          {
+            "type": "object",
+            "required": ["enabled"],
+            "properties": { "enabled": { "type": "boolean" } },
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "autoupdate": {
+      "description": "Ignored: always forced to false by devbox apply-config.",
+      "anyOf": [{ "type": "boolean" }, { "const": "notify" }]
+    },
+    "share": {
+      "description": "Ignored: always forced to \"disabled\" by devbox apply-config.",
+      "enum": ["manual", "auto", "disabled"]
+    },
+    "experimental": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "openTelemetry": { "type": "boolean", "description": "Ignored: always forced to false." },
+        "policies": {
+          "type": "array",
+          "description": "Ordered policy statements. The pinned Kilo release accepts only action provider.use.",
+          "items": {
+            "type": "object",
+            "required": ["action", "resource", "effect"],
+            "additionalProperties": false,
+            "properties": {
+              "action": { "const": "provider.use" },
+              "resource": { "type": "string", "minLength": 1 },
+              "effect": { "enum": ["allow", "deny"] }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "modelRef": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/.+$",
+      "description": "<provider>/<model>"
+    },
+    "secretRef": {
+      "type": "string",
+      "description": "Literal value, {env:VAR} or {file:/etc/kilo/secrets/<name>} (recommended)."
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "npm": { "type": "string", "description": "AI SDK package, e.g. @ai-sdk/openai-compatible (bundled in Kilo)." },
+        "name": { "type": "string" },
+        "options": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "baseURL": { "type": "string", "pattern": "^https?://" },
+            "apiKey": { "$ref": "#/$defs/secretRef" },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "timeout": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "const": false }] }
+          }
+        },
+        "models": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "limit": {
+                "type": "object",
+                "properties": {
+                  "context": { "type": "integer", "minimum": 1 },
+                  "output": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "action": { "enum": ["allow", "ask", "deny"] },
+    "actionOrPatterns": {
+      "anyOf": [
+        { "$ref": "#/$defs/action" },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/action" } }
+      ]
+    },
+    "permission": {
+      "anyOf": [
+        { "$ref": "#/$defs/action" },
+        {
+          "type": "object",
+          "description": "Tool name (bash, edit, read, webfetch, websearch, external_directory, task, mcp tool globs ...) -> action or {glob pattern: action}. Last matching rule wins.",
+          "additionalProperties": { "$ref": "#/$defs/actionOrPatterns" }
+        }
+      ]
+    },
+    "mcpLocal": {
+      "type": "object",
+      "required": ["type", "command"],
+      "additionalProperties": true,
+      "properties": {
+        "type": { "const": "local" },
+        "command": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+        "enabled": { "type": "boolean" },
+        "timeout": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "mcpRemote": {
+      "type": "object",
+      "required": ["type", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": { "const": "remote" },
+        "url": { "type": "string", "pattern": "^https?://" },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "enabled": { "type": "boolean" },
+        "timeout": { "type": "integer", "minimum": 1 },
+        "oauth": { "anyOf": [{ "type": "object" }, { "const": false }] }
+      }
+    }
+  }
+}

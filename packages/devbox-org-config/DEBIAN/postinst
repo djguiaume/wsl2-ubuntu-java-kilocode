@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+CONF=/usr/share/devbox/org-config/config
+STATE=/var/lib/devbox/applied-config
+if [ "$1" = configure ] && [ -d "$CONF" ]; then
+    apply=no
+    if [ -f /usr/share/devbox/org-config/org-build ]; then
+        apply=yes   # an IT-built variant: its content is the reference configuration
+    elif [ ! -f "$STATE" ] || grep -qx 'source=package-default' "$STATE"; then
+        apply=yes   # nothing else applied a configuration yet
+    fi
+    if [ "$apply" = yes ]; then
+        src=package-default
+        [ -f /usr/share/devbox/org-config/org-build ] && src=package-org
+        devbox apply-config --dir "$CONF" --source "$src"
+    else
+        echo "devbox-org-config: configuration applied by $(sed -n 's/^source=//p' "$STATE") kept; defaults not applied"
+    fi
+fi
+exit 0

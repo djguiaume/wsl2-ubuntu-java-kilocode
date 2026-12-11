@@ -1,0 +1,34 @@
+#!/bin/sh
+# Registers the JDKs with update-alternatives (21 is the default: highest priority).
+set -e
+JVM=/usr/lib/jvm
+TOOLS="java javac jar jarsigner javadoc javap jcmd jconsole jdb jdeprscan jdeps jfr jhsdb jimage jinfo jlink jmap jmod jpackage jps jrunscript jshell jstack jstat jstatd keytool rmiregistry serialver"
+
+register() {
+    v=$1 prio=$2 home=$JVM/temurin-$1
+    [ -x "$home/bin/java" ] || return 0
+    set -- --install /usr/bin/java java "$home/bin/java" "$prio" \
+        --slave "$JVM/devbox-default" java_home "$home"
+    for t in $TOOLS; do
+        [ "$t" = java ] && continue
+        if [ -x "$home/bin/$t" ]; then
+            set -- "$@" --slave "/usr/bin/$t" "$t" "$home/bin/$t"
+        fi
+    done
+    update-alternatives --quiet "$@"
+}
+
+if [ "$1" = configure ]; then
+    # Slaves differ between JDKs: remove first so the slave set is always complete.
+    for v in 8 17 21; do
+        update-alternatives --quiet --remove java "$JVM/temurin-$v/bin/java" 2>/dev/null || true
+    done
+    register 8 1080
+    register 17 1170
+    register 21 1210
+    update-alternatives --quiet --auto java
+    if ! grep -q 'devbox-java' /etc/bash.bashrc 2>/dev/null; then
+        printf '\n# devbox-java: jdk helper for interactive shells\n[ -r /usr/lib/devbox/jdk.sh ] && . /usr/lib/devbox/jdk.sh\n' >> /etc/bash.bashrc
+    fi
+fi
+exit 0

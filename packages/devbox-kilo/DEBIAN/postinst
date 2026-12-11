@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    touch /etc/environment
+    if ! grep -qx 'KILO_TELEMETRY_LEVEL=off' /etc/environment; then
+        sed -i '/^KILO_TELEMETRY_LEVEL=/d' /etc/environment
+        echo 'KILO_TELEMETRY_LEVEL=off' >> /etc/environment
+    fi
+fi
+exit 0

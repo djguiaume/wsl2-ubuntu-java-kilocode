@@ -1,0 +1,6 @@
+// Neutral default of the managed Kilo configuration (devbox-org-config package).
+// No provider is enabled until IT applies its own config/kilo/kilo.jsonc
+// (see config-templates/kilo/kilo.jsonc and docs/kilo-config.md).
+{
+  "$schema": "https://app.kilo.ai/config.json"
+}

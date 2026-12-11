@@ -1,0 +1,13 @@
+Package: devbox-org-config
+Version: @VERSION@
+Architecture: all
+Maintainer: DevBox maintainers <devbox-maintainers@example.invalid>
+Section: admin
+Priority: optional
+Depends: devbox-base
+Description: developer toolbox configuration (Maven, Kilo, CA certificates)
+ Ships a bundle config/ folder in /usr/share/devbox/org-config/config and applies it
+ with `devbox apply-config --dir`. The default build carries neutral defaults that are
+ applied only while no other configuration was applied (for example by the
+ installer). IT builds its own variant with `make packages ORG_CONFIG_DIR=...`
+ (marked "org-build"), which is always applied on install and upgrade.

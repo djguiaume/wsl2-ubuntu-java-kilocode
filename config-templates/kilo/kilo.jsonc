@@ -1,0 +1,100 @@
+// Managed Kilo configuration template (bundle: config/kilo/kilo.jsonc).
+//
+// `devbox apply-config` merges this file over the toolbox baseline and installs the result as
+// /etc/kilo/kilo.jsonc (root-owned, 0644). Kilo loads /etc/kilo as its managed configuration
+// directory: its values win over the user (~/.config/kilo) and project (kilo.json, .kilo/)
+// configuration. Keys a user sets that this file does not set still apply (see
+// docs/kilo-config.md for what can and cannot be enforced).
+//
+// Always enforced by devbox, whatever this file says:
+//   "autoupdate": false, "share": "disabled", "experimental.openTelemetry": false,
+//   "/etc/kilo/rules/*.md" in "instructions", and KILO_TELEMETRY_LEVEL=off system-wide.
+// Defaults (from the baseline) when this file does not set them:
+//   "enabled_providers": the providers defined under "provider",
+//   "experimental.policies": deny every provider except those,
+//   "permission": ask for bash/edit/external_directory, deny webfetch/websearch.
+{
+  "$schema": "https://app.kilo.ai/config.json",
+
+  // --- Provider: an internal OpenAI-compatible endpoint ----------------------------------------
+  "provider": {
+    "internal": {
+      // Bundled in the Kilo binary: no download at runtime.
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Internal LLM gateway",
+      "options": {
+        // Base URL of the OpenAI-compatible API (the path that serves /chat/completions).
+        "baseURL": "https://llm.example.internal/v1",
+        // The API key is stored by the installer with `devbox set-secret llm-api-key`
+        // (/etc/kilo/secrets/llm-api-key, readable only by the default user).
+        // Kilo refuses to start while the referenced file is missing.
+        "apiKey": "{file:/etc/kilo/secrets/llm-api-key}"
+      },
+      "models": {
+        "coder-large": {
+          "name": "Coder (large)",
+          "limit": { "context": 128000, "output": 8192 }
+        },
+        "coder-small": {
+          "name": "Coder (small)",
+          "limit": { "context": 32000, "output": 4096 }
+        }
+      }
+    }
+  },
+
+  // Only this provider can be used (deprecated in newer Kilo releases in favour of
+  // experimental.policies, still honoured by the pinned release).
+  "enabled_providers": ["internal"],
+
+  // Default model and the small model used for titles and summaries: "<provider>/<model>".
+  "model": "internal/coder-large",
+  "small_model": "internal/coder-small",
+
+  // --- Permissions: "allow" | "ask" | "deny", or a map of glob patterns -> action ---------------
+  // Patterns are evaluated in order and the LAST matching rule wins: put "*" first.
+  "permission": {
+    "bash": {
+      "*": "ask",
+      "git status *": "allow",
+      "git diff *": "allow",
+      "git log *": "allow",
+      "ls *": "allow",
+      "mvn -v": "allow",
+      "rm -rf *": "deny",
+      "curl *": "deny",
+      "wget *": "deny"
+    },
+    "edit": "ask",
+    "external_directory": "ask",
+    "webfetch": "deny",
+    "websearch": "deny"
+  },
+
+  // --- Rules / instructions -------------------------------------------------------------------
+  // Files in config/kilo/rules/*.md are copied to /etc/kilo/rules and always loaded.
+  // Add more absolute paths or globs here if needed.
+  "instructions": ["/etc/kilo/rules/*.md"],
+
+  // --- MCP servers: the approved list --------------------------------------------------------
+  // "local" servers run a command inside the distro; "remote" servers are reached over HTTP(S).
+  // Set "enabled": false to ship a server definition switched off.
+  "mcp": {
+    "internal-docs": {
+      "type": "remote",
+      "url": "https://mcp.example.internal/docs/mcp",
+      "enabled": true
+      // Token from a secret file (store it with `devbox set-secret mcp-docs-token`):
+      // ,"headers": { "Authorization": "Bearer {file:/etc/kilo/secrets/mcp-docs-token}" }
+    },
+    "filesystem-readonly": {
+      "type": "local",
+      "command": ["/usr/local/bin/mcp-readonly-fs", "--root", "."],
+      "enabled": false
+    }
+  }
+
+  // No MCP registry / marketplace key exists in the pinned Kilo release: the marketplace is a
+  // UI of the IDE extensions that writes into user or project configuration. See
+  // docs/kilo-config.md ("MCP registry / marketplace").
+}

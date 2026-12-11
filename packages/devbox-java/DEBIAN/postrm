@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if [ -f /etc/bash.bashrc ]; then
+        sed -i '/^# devbox-java: jdk helper/d; \#^\[ -r /usr/lib/devbox/jdk.sh \]#d' /etc/bash.bashrc
+    fi
+fi
+exit 0

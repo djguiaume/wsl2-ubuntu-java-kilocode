@@ -1,0 +1,14 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: devbox-java
+
+Files: usr/lib/jvm/temurin-*
+Copyright: Eclipse Adoptium (Eclipse Temurin), Oracle and/or its affiliates and contributors
+License: GPL-2.0 with Classpath exception (see usr/lib/jvm/temurin-*/legal and LICENSE)
+
+Files: opt/maven/*
+Copyright: The Apache Software Foundation
+License: Apache-2.0 (see opt/maven/LICENSE)
+
+Files: usr/bin/jdk usr/lib/devbox/* etc/*
+Copyright: devbox contributors
+License: not yet specified (proof of concept)

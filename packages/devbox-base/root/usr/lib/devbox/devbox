@@ -1,0 +1,50 @@
+#!/bin/bash
+# devbox: in-distro management command of the developer toolbox.
+# Interface contract: docs/architecture.md ("In-distro command devbox").
+set -euo pipefail
+umask 022
+export LC_ALL=C.UTF-8
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}
+
+DEVBOX_LIB=/usr/lib/devbox
+# shellcheck source=packages/devbox-base/root/usr/lib/devbox/common.sh
+. "$DEVBOX_LIB/common.sh"
+
+usage() {
+    cat <<'USAGE'
+Usage: devbox <command> [options]
+
+Commands:
+  version                 print /etc/devbox-release
+  apply-config [--dir D]  (root) apply a bundle config/ (and optional ide/) folder, read as a tar
+                          on stdin, or from directory D
+  set-secret <name> [--user U]
+                          (root) store the secret read on stdin in /etc/kilo/secrets/<name>,
+                          readable only by the default user
+  create-user <name> [--sudo]
+                          (root) create the default non-root user, set it in /etc/wsl.conf,
+                          lock root password login
+  check [--json]          isolation drift check against the baseline
+  selftest [--json]       check + toolchain, Maven mirror, Kilo and LLM endpoint checks
+  help                    this help
+
+Exit code: 0 on success, non-zero on failure. --json prints one JSON object
+{"ok": bool, "checks": [{"name": ..., "ok": ..., "detail": ...}]}.
+USAGE
+}
+
+cmd=${1:-help}
+[[ $# -gt 0 ]] && shift
+case "$cmd" in
+    version | --version | -v) cmd_file=version ;;
+    apply-config) cmd_file=apply-config ;;
+    set-secret) cmd_file=set-secret ;;
+    create-user) cmd_file=create-user ;;
+    check) cmd_file=check ;;
+    selftest) cmd_file=selftest ;;
+    help | --help | -h) usage; exit 0 ;;
+    *) usage >&2; die 2 "unknown command: $cmd" ;;
+esac
+# shellcheck source=/dev/null
+. "$DEVBOX_LIB/cmd/$cmd_file.sh"
+"main_${cmd_file//-/_}" "$@"

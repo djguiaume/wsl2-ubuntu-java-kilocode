@@ -1,0 +1,25 @@
+// Baseline of the managed Kilo configuration (/etc/kilo/kilo.jsonc).
+// `devbox apply-config` merges the bundle config/kilo/kilo.jsonc over this file, then enforces the
+// locked keys (autoupdate, share, experimental.openTelemetry, rules instructions).
+// Without IT configuration no provider is enabled at all.
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "enabled_providers": [],
+  "permission": {
+    "bash": "ask",
+    "edit": "ask",
+    "external_directory": "ask",
+    "webfetch": "deny",
+    "websearch": "deny"
+  },
+  "instructions": ["/etc/kilo/rules/*.md"],
+  "mcp": {},
+  "experimental": {
+    "openTelemetry": false,
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" }
+    ]
+  }
+}

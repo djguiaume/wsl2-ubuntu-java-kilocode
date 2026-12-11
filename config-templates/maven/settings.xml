@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Global Maven settings for the developer toolbox (bundle: config/maven/settings.xml).
+
+  `devbox apply-config` installs this file as /etc/maven/settings.xml (global settings, read by
+  /opt/maven through conf/settings.xml) and copies it to ~/.m2/settings.xml of the default user
+  (only while the user has not edited that copy).
+
+  Fill in:
+    1. <mirror>: the ONE internal repository manager URL. mirrorOf="*" sends every request,
+       including plugins and snapshots, to it: Maven never contacts Maven Central directly.
+    2. <server>: credentials for the mirror (same <id> as the mirror). Leave the ${env.*}
+       references to read them from the environment of each developer, or remove the <server>
+       block when the repository allows anonymous read.
+    3. <proxy>: only when the repository manager is reached through an HTTP proxy
+       (set <active>true</active>).
+
+  URL formats:
+    Sonatype Nexus Repository 3 (group repository):
+      https://nexus.example.internal/repository/maven-public/
+    JFrog Artifactory (virtual repository):
+      https://artifactory.example.internal/artifactory/maven-virtual/
+    JFrog Artifactory (API path, equivalent):
+      https://artifactory.example.internal/artifactory/api/maven/maven-virtual/
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+
+  <!-- Never ask questions in builds started by tools (IDE, Kilo). -->
+  <interactiveMode>false</interactiveMode>
+
+  <mirrors>
+    <mirror>
+      <id>internal-repository</id>
+      <name>Internal repository manager (all repositories)</name>
+      <mirrorOf>*</mirrorOf>
+      <url>https://nexus.example.internal/repository/maven-public/</url>
+    </mirror>
+  </mirrors>
+
+  <servers>
+    <server>
+      <!-- Must match the mirror id above. -->
+      <id>internal-repository</id>
+      <username>${env.MAVEN_REPO_USERNAME}</username>
+      <password>${env.MAVEN_REPO_PASSWORD}</password>
+    </server>
+  </servers>
+
+  <proxies>
+    <proxy>
+      <id>corporate-proxy</id>
+      <active>false</active>
+      <protocol>https</protocol>
+      <host>proxy.example.internal</host>
+      <port>8080</port>
+      <!-- <username>proxy-user</username> -->
+      <!-- <password>proxy-password</password> -->
+      <nonProxyHosts>localhost|127.0.0.1|*.example.internal</nonProxyHosts>
+    </proxy>
+  </proxies>
+
+  <profiles>
+    <profile>
+      <!-- Re-declare central so release and snapshot policies apply; the URL is irrelevant
+           because mirrorOf="*" redirects every request to the mirror. -->
+      <id>internal-repository</id>
+      <repositories>
+        <repository>
+          <id>central</id>
+          <url>https://repo.maven.apache.org/maven2</url>
+          <releases><enabled>true</enabled></releases>
+          <snapshots><enabled>true</enabled></snapshots>
+        </repository>
+      </repositories>
+      <pluginRepositories>
+        <pluginRepository>
+          <id>central</id>
+          <url>https://repo.maven.apache.org/maven2</url>
+          <releases><enabled>true</enabled></releases>
+          <snapshots><enabled>true</enabled></snapshots>
+        </pluginRepository>
+      </pluginRepositories>
+    </profile>
+  </profiles>
+
+  <activeProfiles>
+    <activeProfile>internal-repository</activeProfile>
+  </activeProfiles>
+</settings>

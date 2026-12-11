@@ -1,0 +1,7 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: devbox
+Source: https://github.com/djguiaume/wsl2-ubuntu-java-kilocode
+
+Files: *
+Copyright: devbox contributors
+License: not yet specified (proof of concept)

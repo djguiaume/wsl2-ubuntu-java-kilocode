@@ -8,3 +8,4 @@ out/
 .graphify/needs_update
 .graphify/cache/
 Install-DevBox-*.log
+__pycache__/

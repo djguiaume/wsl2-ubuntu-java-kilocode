@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    install -d -m 0755 /etc/kilo /etc/kilo/rules /etc/maven /var/lib/devbox
+    [ -d /etc/kilo/secrets ] || install -d -m 0750 /etc/kilo/secrets
+    if [ ! -e /etc/kilo/kilo.jsonc ]; then
+        python3 -I /usr/lib/devbox/devboxlib.py kilo-render /usr/share/devbox/kilo-baseline.jsonc > /etc/kilo/kilo.jsonc.new
+        chmod 0644 /etc/kilo/kilo.jsonc.new
+        mv /etc/kilo/kilo.jsonc.new /etc/kilo/kilo.jsonc
+    fi
+fi
+exit 0

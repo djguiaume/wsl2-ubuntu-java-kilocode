@@ -1,0 +1,70 @@
+#!/bin/bash
+# jdk: JDK switcher of the developer toolbox (issue #11).
+#   jdk list              installed JDKs (* = current shell, d = system default)
+#   jdk current           JDK used by the current shell
+#   jdk use <8|17|21>     switch the current shell (shell function from /etc/profile.d/devbox-java.sh)
+#   jdk env <8|17|21>     print export lines, e.g. eval "$(jdk env 17)"
+#   jdk default <8|17|21> (root) set the system-wide default with update-alternatives
+set -euo pipefail
+JVM=/usr/lib/jvm
+VERSIONS=(8 17 21)
+
+home_of() { printf '%s/temurin-%s\n' "$JVM" "$1"; }
+valid() {
+    case "${1:-}" in 8 | 17 | 21) ;; *) echo "jdk: expected 8, 17 or 21" >&2; exit 2 ;; esac
+    [[ -x $(home_of "$1")/bin/java ]] || { echo "jdk: Temurin $1 is not installed" >&2; exit 1; }
+}
+release_version() {
+    local v
+    v=$(sed -n 's/^JAVA_RUNTIME_VERSION="\(.*\)"/\1/p' "$1/release")
+    [[ -n $v ]] || v=$(sed -n 's/^JAVA_VERSION="\(.*\)"/\1/p' "$1/release")
+    printf '%s\n' "$v"
+}
+current_home() {
+    if [[ -n ${JAVA_HOME:-} ]]; then readlink -f "$JAVA_HOME"; else readlink -f "$JVM/devbox-default"; fi
+}
+
+case "${1:-list}" in
+    list)
+        def=$(readlink -f "$JVM/devbox-default" 2>/dev/null || true)
+        cur=$(current_home 2>/dev/null || true)
+        for v in "${VERSIONS[@]}"; do
+            h=$(home_of "$v")
+            [[ -x $h/bin/java ]] || continue
+            mark=" "
+            [[ $h == "$cur" ]] && mark="*"
+            d=" "
+            [[ $h == "$def" ]] && d="d"
+            ver=$(release_version "$h")
+            printf '%s%s %-3s %-22s %s\n' "$mark" "$d" "$v" "$ver" "$h"
+        done
+        ;;
+    current)
+        h=$(current_home)
+        echo "JAVA_HOME=${JAVA_HOME:-$JVM/devbox-default} ($(release_version "$h"))"
+        ;;
+    env)
+        valid "${2:-}"
+        h=$(home_of "$2")
+        p=$(tr ':' '\n' <<<"$PATH" | grep -v "^$JVM/" | paste -sd: -)
+        printf 'export JAVA_HOME=%s\nexport PATH=%s/bin:%s\n' "$h" "$h" "$p"
+        ;;
+    use)
+        valid "${2:-}"
+        echo "jdk use changes the current shell: run it from an interactive shell (bash/sh), or use: eval \"\$(jdk env $2)\"" >&2
+        exit 1
+        ;;
+    default)
+        valid "${2:-}"
+        [[ $(id -u) -eq 0 ]] || { echo "jdk default: run as root" >&2; exit 77; }
+        update-alternatives --set java "$(home_of "$2")/bin/java"
+        echo "system default JDK: $2"
+        ;;
+    -h | --help | help)
+        sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        echo "jdk: unknown command '$1' (try: jdk help)" >&2
+        exit 2
+        ;;
+esac

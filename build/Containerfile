@@ -1,0 +1,132 @@
+# syntax=docker/dockerfile:1
+#
+# Developer toolbox: one Containerfile, several targets (docs/architecture.md).
+#   packages     builds the devbox-base, devbox-java, devbox-kilo, devbox-org-config .deb files
+#   toolbox-oci  the common toolbox (Ubuntu 26.04 + base tools + devbox packages + hardening)
+#   toolbox-wsl  toolbox-oci + systemd + WSL settings, exported and normalised to a .wsl file
+#
+# Build with `make oci|wsl|packages` (the Makefile passes VERSION, GIT_SHA, SOURCE_DATE_EPOCH).
+# Every downloaded binary is pinned with its SHA-256 in build/versions.env.
+# Optional build-time inputs (never stored in the image):
+#   --secret id=build_ca,src=<pem>   extra CA bundle for a TLS-intercepting build proxy
+#   --build-arg https_proxy=...      build proxy
+#   --build-arg APT_BASE_URL=...     snapshot mirror (default http://snapshot.ubuntu.com/ubuntu)
+
+# Base image: ubuntu:26.04 pinned by digest (must match BASE_IMAGE_SHA256 in build/versions.env).
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base
+ARG APT_BASE_URL=http://snapshot.ubuntu.com/ubuntu
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV LANG=C.UTF-8
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/apt.sh,target=/build/apt.sh \
+    /build/apt.sh setup /build/versions.env
+
+# ---------------------------------------------------------------------------------------------
+# fetch: download and verify the pinned binaries, extract them into package trees
+FROM base AS fetch
+RUN --mount=type=bind,source=build/scripts/apt.sh,target=/build/apt.sh \
+    --mount=type=secret,id=build_ca,target=/run/secrets/build_ca,mode=0444 \
+    BUILD_CA_FILE=/run/secrets/build_ca /build/apt.sh install curl ca-certificates
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/fetch.sh,target=/build/fetch.sh \
+    --mount=type=bind,source=build/scripts/stage.sh,target=/build/stage.sh \
+    --mount=type=secret,id=build_ca,target=/run/secrets/build_ca,mode=0444 \
+    --mount=type=cache,target=/var/cache/devbox-dl,id=devbox-dl \
+    BUILD_CA_FILE=/run/secrets/build_ca /build/fetch.sh /build/versions.env /var/cache/devbox-dl \
+        TEMURIN8 TEMURIN17 TEMURIN21 MAVEN KILO \
+    && /build/stage.sh /var/cache/devbox-dl /staging
+
+# ---------------------------------------------------------------------------------------------
+# Organisation configuration shipped in devbox-org-config. Override with
+#   --build-context orgconfig=<dir holding a bundle config/ folder content> --build-arg ORG_BUILD=1
+FROM scratch AS orgconfig
+COPY packages/devbox-org-config/default-config/ /
+
+# ---------------------------------------------------------------------------------------------
+# packages: the devbox-* Debian packages, built with dpkg-deb only (issue #39)
+FROM base AS packages
+ARG VERSION=0.0.0
+ARG SOURCE_DATE_EPOCH=0
+ARG ORG_BUILD=0
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/build-deb.sh,target=/build/build-deb.sh \
+    --mount=type=bind,source=packages/devbox-java,target=/src/devbox-java \
+    --mount=type=bind,from=fetch,source=/staging/java,target=/staging/java \
+    /build/build-deb.sh /src/devbox-java /out "$VERSION" /build/versions.env /staging/java
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/build-deb.sh,target=/build/build-deb.sh \
+    --mount=type=bind,source=packages/devbox-kilo,target=/src/devbox-kilo \
+    --mount=type=bind,from=fetch,source=/staging/kilo,target=/staging/kilo \
+    /build/build-deb.sh /src/devbox-kilo /out "$VERSION" /build/versions.env /staging/kilo
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/build-deb.sh,target=/build/build-deb.sh \
+    --mount=type=bind,source=packages/devbox-org-config,target=/src/devbox-org-config \
+    --mount=type=bind,from=orgconfig,target=/orgconfig \
+    mkdir -p /tmp/org/usr/share/devbox/org-config \
+    && cp -a /orgconfig/. /tmp/org/usr/share/devbox/org-config/config/ \
+    && if [ "$ORG_BUILD" = 1 ]; then echo "org-build" > /tmp/org/usr/share/devbox/org-config/org-build; fi \
+    && /build/build-deb.sh /src/devbox-org-config /out "$VERSION" /build/versions.env /tmp/org \
+    && rm -rf /tmp/org
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/build-deb.sh,target=/build/build-deb.sh \
+    --mount=type=bind,source=packages/devbox-base,target=/src/devbox-base \
+    /build/build-deb.sh /src/devbox-base /out "$VERSION" /build/versions.env
+
+# ---------------------------------------------------------------------------------------------
+# toolbox-oci: the common toolbox (issues #6, #15, #31, #40)
+FROM base AS toolbox-oci
+ARG VERSION=0.0.0
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=1970-01-01T00:00:00Z
+# Base developer tools (docs/packages.md).
+RUN --mount=type=bind,source=build/scripts/apt.sh,target=/build/apt.sh \
+    --mount=type=secret,id=build_ca,target=/run/secrets/build_ca,mode=0444 \
+    BUILD_CA_FILE=/run/secrets/build_ca /build/apt.sh install \
+        ca-certificates openssl curl git git-lfs unzip zip xz-utils zstd jq yq make build-essential \
+        openssh-client gnupg python3 sudo libpam-pwquality tzdata locales less nano vim-tiny \
+        bash-completion procps iproute2 iputils-ping file fontconfig zlib1g \
+    && git lfs install --system --skip-repo
+# devbox packages, straight from the packages stage (no copy of the .deb files in a layer).
+RUN --mount=type=bind,from=packages,source=/out,target=/debs \
+    dpkg -i /debs/devbox-base_*.deb /debs/devbox-java_*.deb /debs/devbox-kilo_*.deb \
+        /debs/devbox-org-config_*.deb \
+    && dpkg-query -W 'devbox-*'
+# Image user cleanup, CIS Level 1 style baseline, release file, stock apt sources.
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts,target=/build/scripts \
+    --mount=type=bind,source=build/hardening,target=/build/hardening \
+    if getent passwd ubuntu >/dev/null; then userdel -r ubuntu 2>/dev/null || userdel ubuntu; fi \
+    && /build/scripts/harden.sh /build/hardening \
+    && { echo "DEVBOX_VERSION=${VERSION}"; \
+         echo "DEVBOX_BUILD_DATE=${BUILD_DATE}"; \
+         echo "DEVBOX_GIT_SHA=${GIT_SHA}"; \
+         echo "UBUNTU_VERSION=$(. /etc/os-release && echo "$VERSION_ID")"; \
+         grep -E '^(TEMURIN8|TEMURIN17|TEMURIN21|MAVEN|KILO|APT_SNAPSHOT)_VERSION=' /build/versions.env; \
+       } > /etc/devbox-release \
+    && chmod 0644 /etc/devbox-release \
+    && /build/scripts/apt.sh finalize
+LABEL org.opencontainers.image.title="toolbox-oci" \
+      org.opencontainers.image.description="Developer toolbox: Ubuntu 26.04, Temurin JDK 8/17/21, Maven, Kilo CLI" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.base.name="docker.io/library/ubuntu:26.04"
+ENV JAVA_HOME=/usr/lib/jvm/devbox-default \
+    MAVEN_HOME=/opt/maven \
+    KILO_TELEMETRY_LEVEL=off
+WORKDIR /root
+CMD ["/bin/bash", "-l"]
+
+# ---------------------------------------------------------------------------------------------
+# toolbox-wsl: WSL distro (issues #7, #29). Exported and normalised by `make wsl`.
+FROM toolbox-oci AS toolbox-wsl
+ARG APT_BASE_URL=http://snapshot.ubuntu.com/ubuntu
+RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/scripts/apt.sh,target=/build/apt.sh \
+    --mount=type=secret,id=build_ca,target=/run/secrets/build_ca,mode=0444 \
+    /build/apt.sh setup /build/versions.env \
+    && BUILD_CA_FILE=/run/secrets/build_ca /build/apt.sh install systemd systemd-sysv dbus libpam-systemd \
+    && /build/apt.sh finalize
+RUN --mount=type=bind,source=build/scripts/wsl-finalize.sh,target=/build/wsl-finalize.sh \
+    --mount=type=bind,source=build/wsl,target=/build/wsl \
+    /build/wsl-finalize.sh /build/wsl

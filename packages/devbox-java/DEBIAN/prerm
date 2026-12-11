@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+    for v in 8 17 21; do
+        update-alternatives --quiet --remove java "/usr/lib/jvm/temurin-$v/bin/java" 2>/dev/null || true
+    done
+fi
+exit 0

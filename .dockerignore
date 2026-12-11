@@ -1,0 +1,10 @@
+.git
+dist
+out
+.cache
+.graphify
+installer
+docs
+tests
+.github
+*.wsl

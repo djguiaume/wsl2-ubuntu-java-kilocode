@@ -1,0 +1,11 @@
+Package: devbox-base
+Version: @VERSION@
+Architecture: all
+Maintainer: DevBox maintainers <devbox-maintainers@example.invalid>
+Section: admin
+Priority: optional
+Depends: bash, coreutils, util-linux, passwd, login, tar, gzip, unzip, jq, python3, curl, openssl, ca-certificates
+Description: developer toolbox base: the devbox management command
+ Provides the `devbox` command (version, apply-config, set-secret, create-user,
+ check, selftest) used by the companion Windows installer through wsl.exe, the
+ isolation baseline of /etc/wsl.conf and the baseline managed Kilo configuration.
