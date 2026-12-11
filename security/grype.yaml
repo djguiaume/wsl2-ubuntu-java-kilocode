@@ -17,7 +17,115 @@
 #       expires 2027-03-01; only reachable through the optional foo plugin, which
 #       the image does not ship. Reviewed 2026-12-01 by the image maintainers, issue #123.
 
-ignore: []
+ignore:
+  - vulnerability: GO-2026-6612
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6603
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6611
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6607
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6608
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6604
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6609
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6617
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6613
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6605
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GO-2026-6610
+    package:
+      name: stdlib
+      type: go-module
+      location: /usr/bin/git-lfs
+    reason: >-
+      expires 2027-02-28; Go stdlib compiled into the Ubuntu git-lfs package. The fix needs an
+      Ubuntu rebuild of git-lfs with Go 1.26.9 (Trivy, using Ubuntu data, reports no fixed package).
+      git-lfs only talks to the internal Git server. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GHSA-xxph-c9ww-hj94
+    package:
+      name: guava
+      type: java-archive
+      location: /opt/maven/lib/guava-33.6.0-jre.jar
+    reason: >-
+      expires 2027-02-28; guava bundled inside Maven 3.9.16 (upstream distribution, verified by
+      SHA-256). Fixed when Maven bumps guava; patching Maven's lib folder would break its
+      checksum pin. Reviewed 2026-12-11, issue #47.
 
 # Fixable findings only are relevant to the gate; ci/scan.sh computes the gate
 # itself from the JSON report, so no fail-on-severity is set here.
