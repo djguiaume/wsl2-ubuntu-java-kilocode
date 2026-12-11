@@ -61,8 +61,10 @@ verify_signature() {
     fi
     [[ "$fpr" =~ ^[0-9A-F]{40}$ ]] || { echo "fetch: ${name}_PGP_FINGERPRINT is not a 40-digit upper-case fingerprint" >&2; return 1; }
     sig_url=$(value "${name}_PGP_SIGNATURE")
-    command -v gpgv >/dev/null && command -v gpg >/dev/null \
-        || { echo "fetch: gpg and gpgv are required to verify ${name}" >&2; return 1; }
+    if ! command -v gpgv >/dev/null || ! command -v gpg >/dev/null; then
+        echo "fetch: gpg and gpgv are required to verify ${name}" >&2
+        return 1
+    fi
     if [[ -z "$gnupg_home" ]]; then
         gnupg_home=$(mktemp -d)
         chmod 700 "$gnupg_home"
