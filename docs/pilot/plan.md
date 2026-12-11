@@ -64,6 +64,36 @@ From the PoC findings; each one is recorded in [findings.md](findings.md):
   the fallback (Kilo CLI in a `wsl.exe` terminal).
 - Host policies take effect (debug shell refused, locked `.wslconfig` keys ignored), Hyper-V
   firewall egress rules, Defender for Endpoint plug-in onboarding.
+- Security validations from the audit (finding H4): signature check fails closed on a tampered
+  bundle, `.wslconfig` untouched by default, other distros unaffected, `apply-config` refuses
+  symlinks, egress restriction (if enabled), Kilo project configuration disabled, drift task
+  output. The test steps are in [findings.md](findings.md#security-validations-audit-finding-h4).
+
+Evidence: run [Collect-Evidence.ps1](Collect-Evidence.ps1) in the user's context on each pilot
+machine after install, after the upgrade and at the end of the pilot. It is read-only and writes
+a zip with `wsl --version`, `wsl -l -v`, `devbox check --json` of each DevBox distro, the
+installer logs, the SHA-256 of `.wslconfig` (not its content), the WSL host policies and the
+Hyper-V firewall settings. Pass the drift task's output file with `-ExtraFile`.
+
+```powershell
+powershell.exe -NoProfile -File .\Collect-Evidence.ps1 -BundleDir C:\Users\jdoe\Downloads\devbox-bundle-0.1.0
+```
+
+Under `AllSigned`, sign the script with the company certificate first, like the installer.
+
+## Automating WSL2 tests: self-hosted runner with nested virtualisation
+
+GitHub-hosted Windows runners cannot run WSL2, so CI tests the image under WSL1 only and the
+installer with mocked commands. A self-hosted runner could run the real WSL2 path on every
+release. Evaluation:
+
+| Aspect | Assessment |
+|--------|------------|
+| Requirements | A Windows 11 VM or physical machine with nested virtualisation exposed (Hyper-V with `ExposeVirtualizationExtensions`, Azure Dv5/Ev5 or similar sizes); Virtual Machine Platform and Store WSL 2.4.4+; a standard user account for the runner service, to test the no-admin install; the host policy pack applied to match production. |
+| What it would test | Real `wsl --install --from-file`, `.wslconfig` left untouched, `/etc/wsl.conf` in effect (no mounts, no interop), signature fail-closed, upgrade and migration, the drift check, egress restriction on the real WSL kernel, sysctl values. |
+| Risks | A self-hosted runner executes workflow code with access to the machine: never attach it to a public repository's pull request builds (fork PRs could run code on it). Restrict it to `release.yml` and protected branches, use an ephemeral VM reset from a snapshot after each job, keep no secrets or signing rights on it, and isolate its network. Nested virtualisation adds cost and some flakiness; WSL updates on the runner change the test baseline. |
+| Effort | Building the VM image and reset automation: a few days; maintenance with each WSL and Windows update. |
+| Recommendation | Run the pilot validation table by hand for 0.1.0. Before production, add an ephemeral self-hosted runner in an organisation-owned repository or internal forge (see audit finding H1), triggered only by release tags and manual runs, running the same checks as the security validation table and uploading the `Collect-Evidence.ps1` zip as a build artifact. |
 
 ## Feedback process
 

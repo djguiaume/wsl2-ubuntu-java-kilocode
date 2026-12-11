@@ -79,6 +79,9 @@ Exit code is 0 on success, non-zero on failure. `--json` prints one JSON object
 
 ## Isolation baseline (`/etc/wsl.conf`)
 
+A per-distro configuration baseline, not a security boundary against the Windows user; see
+[threat-model.md](threat-model.md).
+
 ```
 [boot]
 systemd=true

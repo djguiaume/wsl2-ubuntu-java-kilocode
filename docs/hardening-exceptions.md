@@ -11,7 +11,7 @@ unowned files, empty passwords or a second UID 0 account. The WSL-specific isola
 | Area | What | File |
 |---|---|---|
 | Filesystem modules | `cramfs`, `freevxfs`, `hfs`, `hfsplus`, `jffs2`, `squashfs`, `udf`, `usb-storage` disabled | `/etc/modprobe.d/devbox-cis.conf` |
-| Process hardening | ASLR (`randomize_va_space=2`), `fs.suid_dumpable=0`, `ptrace_scope=1`, `kptr_restrict=1`, `dmesg_restrict=1`, protected hard/symlinks | `/etc/sysctl.d/60-devbox-cis.conf` |
+| Process hardening | ASLR (`randomize_va_space=2`), `fs.suid_dumpable=0`, `ptrace_scope=1`, `kptr_restrict=1`, `dmesg_restrict=1`, protected hard/symlinks. These are kernel-wide settings: on WSL2 they apply to the shared VM kernel, see [below](#kernel-parameters-on-the-shared-wsl2-kernel) | `/etc/sysctl.d/60-devbox-cis.conf` |
 | Core dumps | `* hard core 0`, systemd-coredump `Storage=none` | `limits.d`, `coredump.conf.d` |
 | Services | legacy clients/servers purged if present (telnet, rsh, talk, nis, ftp, ldap-utils, openssh-server, avahi, cups, rpcbind, xinetd) | |
 | Banners | `/etc/issue`, `/etc/issue.net`, `/etc/motd`; Ubuntu news/help motd removed | `banner.txt` |
@@ -43,6 +43,39 @@ unowned files, empty passwords or a second UID 0 account. The WSL-specific isola
 | Root account locked | Deliberate deviation in effect | `wsl.exe -u root` does not use passwords: the Windows user can always become root in their own distro. The distro is a per-user workspace, the trust boundary is the Windows account, not root inside the distro |
 | cron / at restrictions | Not applied | Neither `cron` nor `at` is installed |
 | Login banner on SSH | Not applicable | No SSH server |
+
+## Kernel parameters on the shared WSL2 kernel
+
+All WSL2 distros of a user run on one Linux kernel in one virtual machine. A sysctl is not scoped
+to a distro: writing it changes the value for every distro running in that VM, until the VM stops
+or another distro writes a different value. DevBox therefore avoids shared-kernel settings that
+could change how other distros work (network parameters), and keeps only settings that make the
+kernel stricter.
+
+`build/hardening/sysctl-cis.conf` is installed as `/etc/sysctl.d/60-devbox-cis.conf` and applied
+by `systemd-sysctl` each time the DevBox distro starts. It sets exactly these keys, and no
+`net.*` key:
+
+| Key | Value | Effect on WSL2 |
+|-----|-------|----------------|
+| `kernel.randomize_va_space` | `2` | Applies to the whole VM. Usually already `2` (kernel default), so no change. |
+| `fs.suid_dumpable` | `0` | Applies to the whole VM. Usually already `0` (kernel default), so no change. |
+| `kernel.yama.ptrace_scope` | `1` | Applies to the whole VM if the WSL kernel is built with Yama; otherwise the key does not exist and the line is a no-op (`systemd-sysctl` logs a warning). |
+| `kernel.kptr_restrict` | `1` | Applies to the whole VM. |
+| `kernel.dmesg_restrict` | `1` | Applies to the whole VM. |
+| `fs.protected_hardlinks` | `1` | Applies to the whole VM. Usually already `1` (set by systemd defaults). |
+| `fs.protected_symlinks` | `1` | Applies to the whole VM. Usually already `1` (set by systemd defaults). |
+
+Why they are kept: every value only makes the kernel stricter, and stock Ubuntu releases set the
+same values through their own `sysctl.d` files, so another Ubuntu distro of the user normally runs
+with them anyway. They can make a non-Ubuntu distro of the same user stricter while DevBox is
+running (for example a tool that needs `ptrace` of non-child processes or reads `dmesg` as a
+normal user). Which keys exist and their defaults depend on the Microsoft WSL kernel version;
+check with `sysctl kernel.yama.ptrace_scope kernel.kptr_restrict kernel.dmesg_restrict` on a pilot
+machine ([pilot/findings.md](pilot/findings.md)).
+
+Network parameters (`net.*`) stay out of the file because they would change the network behaviour
+of every distro, and in mirrored mode the Windows network stack decides anyway.
 
 ## Changing the baseline
 
