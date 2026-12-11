@@ -92,10 +92,11 @@ every binary installed outside apt twice:
 
 1. its SHA-256 against `<NAME>_SHA256` in `build/versions.env`;
 2. when `<NAME>_PGP_FINGERPRINT` is set, the publisher's detached OpenPGP signature
-   (`<NAME>_PGP_SIGNATURE`). The public key is fetched by fingerprint from `PGP_KEYSERVER`
-   (keyserver.ubuntu.com) into a throw-away `GNUPGHOME`; the build fails unless gpg reports
-   `GOODSIG` and the `VALIDSIG` primary key fingerprint equals the pinned one. Whatever the
-   keyserver returns, only that exact key is accepted. Signatures are checked on every build,
+   (`<NAME>_PGP_SIGNATURE`). The public key is committed in
+   `build/keys/<FINGERPRINT>.asc` (exported minimal; no keyserver is contacted at build time, so the
+   build does not depend on keyserver availability) and checked with `gpgv` against a throw-away keyring (no agent, no trust database);
+   the build fails unless gpg reports `GOODSIG` and the `VALIDSIG` primary key fingerprint equals
+   the pinned one. Whatever the key file contains, only that exact key is accepted. Signatures are checked on every build,
    also when the file comes from the download cache.
 
 | Component | Signature | Pinned key | Source of the fingerprint |
@@ -306,4 +307,4 @@ Beyond the targets and outputs in [architecture.md](architecture.md), the workfl
   rebuilding from scratch.
 - `build/versions.env` uses `<NAME>_VERSION`, `<NAME>_URL`, `<NAME>_SHA256` lines for every binary
   installed outside apt, plus `<NAME>_PGP_SIGNATURE` and `<NAME>_PGP_FINGERPRINT` where the
-  publisher signs its releases (`PGP_KEYSERVER` once).
+  publisher signs its releases (public keys in `build/keys/`).

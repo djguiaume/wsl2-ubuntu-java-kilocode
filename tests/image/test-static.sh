@@ -13,10 +13,12 @@ check_match "base image digest is a SHA-256" '^[0-9a-f]{64}$' "$digest"
 check "Containerfile FROM ubuntu:26.04 pinned by the same digest" \
     grep -qx "FROM ubuntu:26.04@sha256:$digest AS base" "$repo/build/Containerfile"
 check_eq "only one FROM with a registry image" 1 "$(grep -cE '^FROM [a-z].*@sha256:' "$repo/build/Containerfile")"
-bad=$(grep -vE '^(#.*|[A-Z0-9_]+_(VERSION|URL|SHA256)=[^ "'"'"']+|[A-Z0-9_]+_PGP_SIGNATURE=https://[^ "'"'"']+|[A-Z0-9_]+_PGP_FINGERPRINT=[0-9A-F]{40}|PGP_KEYSERVER=https://[^ "'"'"']+|UBUNTU_CODENAME=[a-z]+|)$' "$v")
+bad=$(grep -vE '^(#.*|[A-Z0-9_]+_(VERSION|URL|SHA256)=[^ "'"'"']+|[A-Z0-9_]+_PGP_SIGNATURE=https://[^ "'"'"']+|[A-Z0-9_]+_PGP_FINGERPRINT=[0-9A-F]{40}|UBUNTU_CODENAME=[a-z]+|)$' "$v")
 check_eq "every line follows <NAME>_VERSION|_URL|_SHA256|_PGP_SIGNATURE|_PGP_FINGERPRINT=value" "" "$bad"
 while read -r name; do
     check_match "$name has a signature URL next to its key fingerprint" "^${name}_PGP_SIGNATURE=https://.+" "$(grep "^${name}_PGP_SIGNATURE=" "$v")"
+    fpr=$(sed -n "s/^${name}_PGP_FINGERPRINT=//p" "$v")
+    check_eq "$name public key is committed in build/keys/" yes "$([[ -s "$repo/build/keys/${fpr}.asc" ]] && echo yes || echo no)"
 done < <(sed -n 's/^\([A-Z0-9_]*\)_PGP_FINGERPRINT=.*/\1/p' "$v")
 for name in TEMURIN8 TEMURIN17 TEMURIN21 MAVEN; do
     check_match "$name publisher signature is verified (#62)" "^${name}_PGP_FINGERPRINT=[0-9A-F]{40}$" "$(grep "^${name}_PGP_FINGERPRINT=" "$v")"

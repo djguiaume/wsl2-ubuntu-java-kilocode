@@ -27,8 +27,9 @@ RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
 FROM base AS fetch
 RUN --mount=type=bind,source=build/scripts/apt.sh,target=/build/apt.sh \
     --mount=type=secret,id=build_ca,target=/run/secrets/build_ca,mode=0444 \
-    BUILD_CA_FILE=/run/secrets/build_ca /build/apt.sh install curl ca-certificates gpg
+    BUILD_CA_FILE=/run/secrets/build_ca /build/apt.sh install curl ca-certificates gpg gpgv
 RUN --mount=type=bind,source=build/versions.env,target=/build/versions.env \
+    --mount=type=bind,source=build/keys,target=/build/keys \
     --mount=type=bind,source=build/scripts/fetch.sh,target=/build/fetch.sh \
     --mount=type=bind,source=build/scripts/stage.sh,target=/build/stage.sh \
     --mount=type=secret,id=build_ca,target=/run/secrets/build_ca,mode=0444 \
