@@ -238,5 +238,6 @@ check "Kilo JetBrains plugin staged" test -f /home/dev/.local/share/JetBrains/In
 check_eq "JetBrains files owned by dev" dev "$(stat -c %U /home/dev/.local/share/JetBrains/IntelliJIdea2025.3/kilocode/lib/kilocode.jar)"
 out=$(tar -C "$work/ide-in" -cf - ide | devbox apply-config 2>&1)
 check_match "ide/ second apply: nothing changed" 'nothing changed' "$out"
+check_eq "IDE files in the home all belong to dev (#58)" "" "$(find /home/dev/.vscode-server /home/dev/.cache /home/dev/.local ! -user dev -printf '%p %u\n' | head -n5)"
 
 summary "oci-offline"

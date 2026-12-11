@@ -39,4 +39,10 @@ jsonschema.Draft202012Validator.check_schema(s)
 jsonschema.validate(devboxlib.load_jsonc('$repo/config-templates/kilo/kilo.jsonc'), s)"
 fi
 check "config-templates/maven/settings.xml is well-formed" python3 -I -c "import xml.etree.ElementTree as E; E.parse('$repo/config-templates/maven/settings.xml')"
+section "devbox command: writes in the home directory (#58)"
+lib=$repo/packages/devbox-base/root/usr/lib/devbox
+check_eq "every chown in the devbox command uses -h" "" "$(grep -rnE '(^|[^a-z_])chown ' "$lib" | grep -v '^[^:]*:[0-9]*: *#' | grep -v 'chown -h' || true)"
+# shellcheck disable=SC2016  # literal $ in the pattern
+check_eq "no install -o <user> (writes as root) in the devbox command" "" "$(grep -rnE 'install [^#]*-o "\$(user|name)"' "$lib" || true)"
+
 summary "static"

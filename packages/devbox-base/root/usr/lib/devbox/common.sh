@@ -33,20 +33,118 @@ default_user() {
 user_home() { getent passwd "$1" | cut -d: -f6; }
 user_group() { id -gn "$1"; }
 
+# --- writes into a user's home (audit M1, issue #58) -------------------------------------------
+# Root never creates, writes or chowns files below a user's home: every such write runs as that
+# user (as_user), so a symbolic link planted by the user (or by a process of the user, such as
+# the AI assistant or a build plugin) cannot redirect it to a system file. In addition, every
+# managed path is refused when one of its components below the home is a symbolic link, so that
+# the problem is reported instead of being silently written through.
+REFUSED=()
+
+# as_user <user> <cmd...>: run a command as <user> with a clean environment, from /.
+as_user() {
+    local u=$1 h
+    shift
+    h=$(user_home "$u")
+    (cd / && runuser -u "$u" -- env -i HOME="$h" USER="$u" LOGNAME="$u" \
+        PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "$@")
+}
+
+# refuse_path <path> <reason>: report a managed path that is not written.
+refuse_path() {
+    echo "devbox: error: refusing to write $1: $2" >&2
+    REFUSED+=("$1")
+}
+
+# user_path_safe <user> <path>: 0 when <path> lies below the home of <user> and neither the
+# home nor any existing component of <path> below it is a symbolic link; otherwise reports the
+# path (refuse_path) and returns 1.
+user_path_safe() {
+    local user=$1 path=$2 home rel p part parts
+    home=$(user_home "$user")
+    if [[ -z $home || $home != /* || $home == / ]]; then
+        refuse_path "$path" "user $user has no usable home directory"
+        return 1
+    fi
+    if [[ $path != "$home"/* ]]; then
+        refuse_path "$path" "not below the home directory $home of $user"
+        return 1
+    fi
+    if [[ -L $home || ! -d $home ]]; then
+        refuse_path "$path" "the home directory $home is a symbolic link or not a directory"
+        return 1
+    fi
+    rel=${path#"$home"/}
+    p=$home
+    IFS=/ read -ra parts <<<"$rel"
+    for part in "${parts[@]}"; do
+        if [[ -z $part || $part == . || $part == .. ]]; then
+            refuse_path "$path" "unexpected path component '$part'"
+            return 1
+        fi
+        p=$p/$part
+        if [[ -L $p ]]; then
+            refuse_path "$path" "$p is a symbolic link (managed paths in the home directory must not be links; remove it and re-run apply-config)"
+            return 1
+        fi
+        [[ -e $p ]] || break
+    done
+    return 0
+}
+
+# user_mkdir <user> <mode> <dir>...: create directories (and parents) as <user>.
+user_mkdir() {
+    local user=$1 mode=$2 d
+    shift 2
+    for d in "$@"; do
+        user_path_safe "$user" "$d" || return 1
+        if [[ ! -d $d ]]; then
+            as_user "$user" mkdir -p "$d" || { refuse_path "$d" "mkdir as $user failed"; return 1; }
+            as_user "$user" chmod "$mode" "$d" || return 1
+        fi
+    done
+}
+
+# user_read <user> <file>: print a file of the user, read with the user's rights.
+user_read() {
+    as_user "$1" cat -- "$2" 2>/dev/null
+}
+
+# user_install <user> <src> <dest> <mode>: atomic replace of <dest> as <user> (the content is
+# streamed from <src>, which the user does not need to be able to read). Returns 0 when <dest>
+# changed, 1 when it was already identical, 2 when the path was refused or the write failed.
+user_install() {
+    local user=$1 src=$2 dest=$3 mode=$4
+    user_path_safe "$user" "$dest" || return 2
+    user_mkdir "$user" 0755 "$(dirname "$dest")" || return 2
+    if [[ -f $dest ]] && user_read "$user" "$dest" | cmp -s - "$src"; then
+        as_user "$user" chmod "$mode" "$dest" || return 2
+        return 1
+    fi
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    if ! as_user "$user" sh -c 'set -e; t=$(mktemp "$(dirname "$1")/.devbox.XXXXXX")
+            cat > "$t"; chmod "$2" "$t"; mv -f "$t" "$1"' sh "$dest" "$mode" < "$src"; then
+        refuse_path "$dest" "write as $user failed"
+        return 2
+    fi
+    return 0
+}
+
 # install_file <src> <dest> <mode> [owner:group] -- atomic replace, only if content changed.
+# For system paths only (root-owned parent directories); files in a user's home: user_install.
 # Returns 0 when the destination changed, 1 when it was already identical.
 install_file() {
     local src=$1 dest=$2 mode=$3 owner=${4:-root:root} tmp
     if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
         chmod "$mode" "$dest"
-        chown "$owner" "$dest"
+        chown -h "$owner" "$dest"
         return 1
     fi
     mkdir -p "$(dirname "$dest")"
     tmp=$(mktemp "$(dirname "$dest")/.devbox.XXXXXX")
     cat "$src" > "$tmp"
     chmod "$mode" "$tmp"
-    chown "$owner" "$tmp"
+    chown -h "$owner" "$tmp"
     mv -f "$tmp" "$dest"
     return 0
 }

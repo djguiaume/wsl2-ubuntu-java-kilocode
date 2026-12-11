@@ -82,17 +82,25 @@ apply_maven() {
         CHANGED+=("/etc/maven/settings.xml")
     fi
     [[ -n $user ]] || { info "no default user yet: ~/.m2/settings.xml is created by devbox create-user"; return 0; }
-    local home group dest last
+    local home dest last cur rc=0
     home=$(user_home "$user")
-    group=$(user_group "$user")
     dest=$home/.m2/settings.xml
+    # Written as the user, never through a symbolic link (audit M1, issue #58).
+    user_path_safe "$user" "$dest" || return 0
     last=$(cat "$DEVBOX_STATE/m2-settings.sha256" 2>/dev/null || true)
     # Replace the user copy unless the user edited it since devbox last wrote it.
-    if [[ -e $dest ]] && ! cmp -s "$dest" "$src" && [[ $(sha256sum < "$dest" | cut -d' ' -f1) != "$last" ]]; then
+    if [[ -e $dest ]]; then
+        cur=$({ user_read "$user" "$dest" || true; } | sha256sum | cut -d' ' -f1)
+    fi
+    if [[ -e $dest ]] && [[ $cur != "$(sha256sum < "$src" | cut -d' ' -f1)" && $cur != "$last" ]]; then
         warn "$dest was modified by the user: left unchanged (global /etc/maven/settings.xml was updated)"
     else
-        install -d -o "$user" -g "$group" -m 0700 "$home/.m2"
-        if install_file "$src" "$dest" 0600 "$user:$group"; then CHANGED+=("$dest"); fi
+        user_mkdir "$user" 0700 "$home/.m2" || return 0
+        user_install "$user" "$src" "$dest" 0600 || rc=$?
+        case $rc in
+            0) CHANGED+=("$dest") ;;
+            2) return 0 ;;
+        esac
     fi
     sha256sum < "$src" | cut -d' ' -f1 > "$DEVBOX_STATE/m2-settings.sha256"
 }
@@ -238,5 +246,8 @@ main_apply_config() {
     else
         info "apply-config: updated:"
         printf '  - %s\n' "${CHANGED[@]}" >&2
+    fi
+    if [[ ${#REFUSED[@]} -gt 0 ]]; then
+        die 1 "apply-config: ${#REFUSED[@]} path(s) in the home directory refused (symbolic links): ${REFUSED[*]}"
     fi
 }
