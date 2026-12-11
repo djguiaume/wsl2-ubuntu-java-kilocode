@@ -1,0 +1,115 @@
+name: Pilot feedback
+description: Report a problem or a suggestion from the DevBox pilot.
+title: "[Pilot] "
+labels: ["pilot"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing DevBox. One issue per problem or suggestion, please.
+        **Never paste secrets** (API keys, passwords, tokens), internal host names that must not
+        leave the company, customer data or source code. Replace them with placeholders.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Type
+      options:
+        - Problem
+        - Suggestion
+        - Documentation
+        - Question
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Installation / installer
+        - Upgrade / migration
+        - WSL / Windows / policies
+        - JDK switching
+        - Maven (mirror, toolchains, builds)
+        - Proxy / certificates / network
+        - Kilo CLI
+        - Kilo in VS Code
+        - Kilo in IntelliJ
+        - Performance
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      description: Blocked = you cannot do your work; Major = work is possible with a painful workaround.
+      options:
+        - Blocked
+        - Major
+        - Minor
+        - Suggestion
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what happened instead. Paste the exact error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `.\Install-DevBox.ps1`
+        2. ...
+  - type: input
+    id: devbox-version
+    attributes:
+      label: DevBox version
+      description: Output of `devbox version` inside the distro (or the bundle name).
+      placeholder: DEVBOX_VERSION=0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows and WSL version
+      description: Windows version/build and the output of `wsl --version` (first lines).
+      placeholder: Windows 11 23H2 (22631), WSL 2.4.13
+  - type: dropdown
+    id: ide
+    attributes:
+      label: IDE
+      options:
+        - None (terminal only)
+        - VS Code (Remote WSL)
+        - IntelliJ IDEA + Kilo CLI in WSL terminal
+        - IntelliJ IDEA Remote Development
+        - Other
+  - type: textarea
+    id: selftest
+    attributes:
+      label: Self-test output
+      description: Output of `devbox selftest` (or `devbox selftest --json`). Remove internal host names if needed.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Installer log excerpt
+      description: The relevant lines of `Install-DevBox-<timestamp>.log`, for installation problems.
+      render: text
+  - type: input
+    id: workaround
+    attributes:
+      label: Workaround found (if any)
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I looked at docs/troubleshooting.md first.
+        - label: This issue contains no secrets, credentials or confidential data.
+          required: true
