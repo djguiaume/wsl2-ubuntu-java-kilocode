@@ -299,6 +299,7 @@ jobs:
       - name: Release notes
         env:
           IMAGE_REF: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
+          SCAN_REPORTS: artifacts/scan/scan   # Trivy JSON reports: unfixed CRITICAL/HIGH count (audit M7)
         run: |
           ci/release-notes.sh "${VERSION}" release "${IMAGE_REF}" > release-notes.md
           ls -l release

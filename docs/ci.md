@@ -15,6 +15,8 @@ runs where, and which artifacts it produces. Signing and verification are descri
 | `release.yml` | tag `vX.Y.Z` | ubuntu-24.04 (+ `build.yml`) | Tag/VERSION/main check, build without cache, approval, sign, provenance and SBOM attestations, push to ghcr.io, GitHub release |
 | `rescan.yml` | weekly (Monday 05:23 UTC), manual | ubuntu-24.04 | Rescan the latest release with a fresh vulnerability database, open/update a `security` issue |
 | `reproducibility.yml` | weekly (Sunday 03:41 UTC), manual | ubuntu-24.04 | Build the `.wsl` twice without cache on two runners and compare the SHA-256 |
+| `upstream-watch.yml` | weekly (Monday 06:17 UTC), manual | ubuntu-24.04 | Report new upstream releases of the pins in `build/versions.env` and `ci/tools.env`, open/update/close a `dependencies` issue |
+| Dependabot (`.github/dependabot.yml`) | weekly (Monday) | GitHub | Pull requests that update the GitHub Actions SHA pins |
 
 Common rules:
 
@@ -211,8 +213,10 @@ environment, who may tag) are in [release-process.md](release-process.md). Steps
      fails if an SBOM exceeds the 16 MB attestation limit;
    - writes `SHA256SUMS` of all assets, signs it (`SHA256SUMS.sigstore.json`) and verifies the
      signature;
-   - writes the release notes (`ci/release-notes.sh`, includes the scan summary) and creates the
-     GitHub release, as a pre-release for `0.x` and `-suffix` versions.
+   - writes the release notes (`ci/release-notes.sh`): assets, verification commands, the scan
+     summary, the **number of unfixed CRITICAL and HIGH findings** (Trivy, image and root
+     filesystem, no upstream fix yet; #64), the latest reproducibility result, and the checksums;
+   - creates the GitHub release, as a pre-release for `0.x` and `-suffix` versions.
 
 Release assets: `devbox-bundle-<version>.zip`, `devbox-bundle-<version>.zip.sigstore.json`,
 `toolbox-wsl-<version>.wsl`, `.wsl.sha256`, `.wsl.sigstore.json`,
@@ -261,6 +265,32 @@ The release notes link the latest completed run and say whether it ran on the re
 (best effort: the release itself is built once). Known sources of non-reproducibility to watch:
 the `ca-certificates` bootstrap from the live Ubuntu archive in the `base` stage, and any upstream
 download that is not pinned by hash.
+
+## Keeping pins up to date (#64)
+
+Audit M7: nothing proposed updates of the pins.
+
+- **GitHub Actions**: Dependabot (`.github/dependabot.yml`, ecosystem `github-actions`, weekly,
+  one grouped pull request). It keeps the full-SHA pins and updates the `# vX.Y.Z` comments.
+- **Binaries and tools**: `upstream-watch.yml` runs `ci/upstream-check.sh`, which compares every
+  pin with the latest upstream release and writes a Markdown report:
+
+  | Pin | Source |
+  |-----|--------|
+  | `TEMURIN8/17/21` | Adoptium API (`api.adoptium.net/v3/assets/latest/<N>/hotspot`) |
+  | `MAVEN` | Maven Central `maven-metadata.xml` (newest release of the pinned line, newest line for information) |
+  | `KILO`, every tool of `ci/tools.env` | latest GitHub release of the repository in `<NAME>_URL` (`gh api`) |
+  | `PESTER`, `PSSCRIPTANALYZER` | PowerShell Gallery |
+  | `APT_SNAPSHOT` | age of the snapshot; refresh due after 30 days |
+
+  Job `check` (`contents: read`) produces the report; job `issue` (`contents: read`,
+  `issues: write`, the only job with write access) runs `ci/upstream-issue.sh`: it opens the issue
+  `Upstream updates available for pinned versions` (label `dependencies`), replaces its body on
+  later runs (with a comment only when the list changed) and closes it when everything is up to
+  date. Run it locally: `GH_TOKEN=... ci/upstream-check.sh`.
+
+Neither updates a pin by itself: each update is a pull request with the evidence required by the
+pull request template ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Expectations on the Makefile
 

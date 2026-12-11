@@ -4,7 +4,8 @@
 # Usage: ci/release-notes.sh <version> <release-dir> <image-ref>
 #   release-dir: folder with the release assets (SHA256SUMS, scan-summary.md)
 #   image-ref:   ghcr.io/<owner>/toolbox-oci@sha256:... (signed digest)
-# Optional environment: REPRO_CONCLUSION, REPRO_URL, REPRO_SHA, REPRO_DATE (latest run of
+# Optional environment: SCAN_REPORTS (folder with the Trivy JSON reports of ci/scan.sh),
+# REPRO_CONCLUSION, REPRO_URL, REPRO_SHA, REPRO_DATE (latest run of
 # reproducibility.yml), GITHUB_SHA (commit of the release).
 set -euo pipefail
 
@@ -77,6 +78,45 @@ if [ -f "${dir}/scan-summary-${version}.md" ]; then
   cat "${dir}/scan-summary-${version}.md"
 else
   echo "_Scan summary not available._"
+fi
+
+# Audit M7: publish the number of unfixed CRITICAL and HIGH findings (no upstream fix yet), from
+# the Trivy reports of the build (trivy-oci.json, trivy-wsl.json in $SCAN_REPORTS).
+echo
+echo "## Unfixed critical and high vulnerabilities"
+echo
+reports=()
+for f in "${SCAN_REPORTS:-}/trivy-oci.json" "${SCAN_REPORTS:-}/trivy-wsl.json"; do
+  if [ -n "${SCAN_REPORTS:-}" ] && [ -s "${f}" ]; then reports+=("${f}"); fi
+done
+if [ "${#reports[@]}" -gt 0 ]; then
+  unfixed="$(jq -s '
+    [ .[] | .Results[]? as $r | $r.Vulnerabilities[]?
+      | select((.Severity == "CRITICAL" or .Severity == "HIGH") and (.FixedVersion // "") == "") ]
+    | unique_by([.VulnerabilityID, .PkgName, .InstalledVersion])' "${reports[@]}")"
+  critical="$(jq '[.[] | select(.Severity == "CRITICAL")] | length' <<<"${unfixed}")"
+  high="$(jq '[.[] | select(.Severity == "HIGH")] | length' <<<"${unfixed}")"
+  echo "| Severity | Unfixed findings |"
+  echo "|----------|-----------------:|"
+  echo "| Critical | ${critical} |"
+  echo "| High | ${high} |"
+  echo
+  echo "Trivy, OCI image and \`.wsl\` root filesystem together, counted once per vulnerability, package and"
+  echo "version. These have no fixed version upstream yet. Fixable critical and high findings block the"
+  echo "release unless accepted in the reviewed, expiring allowlist"
+  echo "([security/.trivyignore.yaml](${server}/${repo}/blob/v${version}/security/.trivyignore.yaml))."
+  if [ $((critical + high)) -gt 0 ]; then
+    echo
+    echo "<details><summary>Unfixed critical and high findings (first 100)</summary>"
+    echo
+    echo "| ID | Severity | Package | Installed |"
+    echo "|----|----------|---------|-----------|"
+    jq -r 'sort_by(.Severity, .VulnerabilityID) | .[:100][] | "| \(.VulnerabilityID) | \(.Severity) | \(.PkgName) | \(.InstalledVersion) |"' <<<"${unfixed}"
+    echo
+    echo "</details>"
+  fi
+else
+  echo "_Scan reports not available: count not computed._"
 fi
 
 echo

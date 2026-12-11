@@ -1,0 +1,20 @@
+# Dependabot version updates (audit M7). GitHub Actions only: Dependabot keeps the full commit SHA
+# pins and updates the `# vX.Y.Z` comments. Pinned binaries (build/versions.env) and CI tools
+# (ci/tools.env) are reported weekly by .github/workflows/upstream-watch.yml instead.
+# Every Dependabot pull request still needs the pin-change evidence of the PR template and the
+# code owner review of .github/.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '07:00'
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ['*']
