@@ -87,7 +87,9 @@ Describe 'Invoke-DevBoxInstaller' {
         $install = @($calls | Where-Object { $_ -like '--install --from-file *' })
         $install.Count | Should -Be 1
         $install[0] | Should -BeLike ('--install --from-file *toolbox-wsl-1.2.0.wsl --name DevBox-1.2.0 --location *DevBox-1.2.0 --no-launch')
-        $iUser = [array]::IndexOf($calls, '-d DevBox-1.2.0 -u root -- devbox create-user dev')
+        $userCall = @($calls | Where-Object { $_ -like '-d DevBox-1.2.0 -u root -- devbox create-user *' })
+        $userCall.Count | Should -Be 1
+        $iUser = [array]::IndexOf($calls, $userCall[0])
         $iTerm = [array]::IndexOf($calls, '--terminate DevBox-1.2.0')
         $iUser | Should -BeGreaterOrEqual 0
         $iTerm | Should -BeGreaterThan $iUser

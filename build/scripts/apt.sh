@@ -31,6 +31,14 @@ setup)
     base=${APT_BASE_URL:-http://snapshot.ubuntu.com/ubuntu}
     mkdir -p "$(dirname "$stock")"
     [[ -f "$stock" ]] || cp "$sources" "$stock"
+    # snapshot.ubuntu.com redirects to https, and the base image has no CA bundle yet.
+    # Bootstrap ca-certificates from the stock (signed, plain http) archive first; the
+    # package is reinstalled/upgraded from the pinned snapshot by later installs.
+    if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+        apt-get "${apt_opts[@]}" update -qq
+        apt-get "${apt_opts[@]}" install -y -qq ca-certificates
+        rm -rf /var/lib/apt/lists/*
+    fi
     cat > "$sources" <<SRC
 # Build-time sources: pinned Ubuntu snapshot ${snapshot} (restored to the stock file at the end)
 Types: deb
