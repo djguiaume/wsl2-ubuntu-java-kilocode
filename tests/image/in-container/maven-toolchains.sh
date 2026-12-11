@@ -32,7 +32,18 @@ check_eq "mirror from the template is used" "$mirror" "$(python3 -I /usr/lib/dev
 cp -R /tests/projects "$work/projects"
 
 build() { # <project> <jdk running maven>
-    (cd "$work/projects/$1" && JAVA_HOME=/usr/lib/jvm/temurin-$2 mvn -B -q -ntp package 2>&1)
+    # Maven Central rate-limits shared CI runners (HTTP 429): retry transfer errors with backoff.
+    local out rc attempt
+    for attempt in 1 2 3 4; do
+        rc=0
+        out=$(cd "$work/projects/$1" && JAVA_HOME=/usr/lib/jvm/temurin-$2 mvn -B -q -ntp package 2>&1) || rc=$?
+        if [[ $rc -eq 0 ]] || ! grep -qE 'Could not transfer|Too Many Requests|status code: 5[0-9][0-9]' <<<"$out"; then
+            break
+        fi
+        sleep $((attempt * 20))
+    done
+    printf '%s\n' "$out"
+    return "$rc"
 }
 major() { # <jar> <class>
     unzip -p "$1" "$2" | head -c 8 | od -An -tu1 | awk '{print $8}'
