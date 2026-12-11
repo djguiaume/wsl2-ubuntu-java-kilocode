@@ -36,5 +36,11 @@
   },
   "selftest": {
     "enabled": true
+  },
+  "driftCheck": {
+    "enabled": false,
+    "outputDir": "%LOCALAPPDATA%\\DevBox\\drift",
+    "schedule": "daily",
+    "time": "10:00"
   }
 }

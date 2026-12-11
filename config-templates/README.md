@@ -28,7 +28,8 @@ key has the default shown. Unknown keys are rejected so that typos are caught be
   "wslconfig": { "manage": false, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
   "llm": { "apiKeySecretName": "llm-api-key", "apiKeyEnvVar": "DEVBOX_LLM_API_KEY", "promptForApiKey": true },
   "verification": { "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false, "cosignPath": "", "cosignSha256": "", "cosignVersion": "" },
-  "selftest": { "enabled": true }
+  "selftest": { "enabled": true },
+  "driftCheck": { "enabled": false, "outputDir": "%LOCALAPPDATA%\\DevBox\\drift", "schedule": "daily", "time": "10:00" }
 }
 ```
 
@@ -123,3 +124,21 @@ can weaken them.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | Run the Windows-side checks and `devbox selftest --json` at the end of the install. |
+
+### `driftCheck`
+
+Opt-in scheduled isolation drift check (#61). When enabled, the installer (install, upgrade and
+`-ConfigOnly`) registers a **per-user** Windows scheduled task `DevBox-DriftCheck-<distro.name>`
+that runs, as the logged-on user and without elevation,
+`wsl.exe -d <distro> -u <default user> -- devbox check --json` and writes its output to
+`<outputDir>\devbox-check-<distro.name>.json` (errors to `.err` next to it), where your device
+management agent can collect it. An upgrade re-points the task to the new distro; setting
+`enabled` back to `false` removes the task at the next run of the installer; `-Uninstall` removes
+it with the distro it targets. See [docs/admin-guide.md](../docs/admin-guide.md#7-drift-check-from-management-tooling).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `false` | Register the scheduled task. |
+| `outputDir` | `%LOCALAPPDATA%\DevBox\drift` | Folder of the JSON result; environment variables are expanded at install time. Must not contain `"`, `!`, `^`, `&`, `\|`, `<`, `>` (the task runs through `cmd.exe`). |
+| `schedule` | `daily` | `daily` (at `time`) or `logon` (at each logon of the user). |
+| `time` | `10:00` | Local time of the daily run (`HH:mm`). A missed run starts as soon as possible. |

@@ -11,7 +11,8 @@ Overview:
 3. Re-sign the installer with your Authenticode certificate if your execution policy requires it,
    and **seal** the bundle with `Seal-DevBoxBundle.ps1` (section 4).
 4. Distribute the bundle; apply the host policies (sections 5 and 6).
-5. Monitor drift from your management tooling (section 7).
+5. Monitor drift from your management tooling, optionally with the scheduled task the installer
+   registers (section 7).
 
 ## Bundle layout
 
@@ -311,6 +312,18 @@ foreach ($d in $distros) {
 }
 if ($failed) { exit 1 } else { Write-Output 'compliant'; exit 0 }
 ```
+
+Instead of (or in addition to) such a script, the installer can register the check as a
+**scheduled task** (#61): set `driftCheck.enabled` to `true` in `devbox.json` (keys in
+[config-templates/README.md](../config-templates/README.md#driftcheck)). Each install, upgrade and
+`-ConfigOnly` run then registers the per-user task `DevBox-DriftCheck-<distro.name>` ("run only
+when user is logged on", no elevation, daily at `driftCheck.time` or at logon) running
+`wsl.exe -d <distro> -u <default user> -- devbox check --json`, and writes the result to
+`<driftCheck.outputDir>\devbox-check-<distro.name>.json`. Collect that file with your device
+management agent (inventory, compliance script or log collection) and alert on `"ok": false` or
+on a file older than a few days. Turning the setting off removes the task at the next
+`-ConfigOnly`; `-Uninstall` removes it with its distro. A console window may flash briefly when
+the task runs (validation on a real machine pending).
 
 Note that the command starts the distro if it is stopped. Remediation is
 `.\Install-DevBox.ps1 -ConfigOnly` (re-applies the managed files) or, for `/etc/wsl.conf` changes,

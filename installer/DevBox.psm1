@@ -2037,6 +2037,7 @@ function Resolve-DevBoxSetting {
         PromptForApiKey = [bool](Get-JsonProperty -Object $llm -Name 'promptForApiKey' -Default $true)
         Verification = (Get-JsonProperty -Object $Config -Name 'verification')
         SelfTest = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'selftest') -Name 'enabled' -Default $true)
+        DriftCheck = (Get-DevBoxDriftCheckSetting -DriftCheck (Get-JsonProperty -Object $Config -Name 'driftCheck'))
     }
 }
 
@@ -2416,6 +2417,151 @@ function Uninstall-DevBoxDistro {
 }
 
 # ---------------------------------------------------------------------------------------------
+# Scheduled drift check (#61)
+# ---------------------------------------------------------------------------------------------
+function Get-DevBoxDriftCheckSetting {
+    <#
+    .SYNOPSIS
+        Reads the "driftCheck" object of devbox.json (opt-in, disabled by default).
+    #>
+    [CmdletBinding()]
+    param([AllowNull()]$DriftCheck)
+    $dir = [string](Get-JsonProperty -Object $DriftCheck -Name 'outputDir' -Default '%LOCALAPPDATA%\DevBox\drift')
+    return [pscustomobject]@{
+        Enabled = [bool](Get-JsonProperty -Object $DriftCheck -Name 'enabled' -Default $false)
+        OutputDir = [Environment]::ExpandEnvironmentVariables($dir)
+        Schedule = [string](Get-JsonProperty -Object $DriftCheck -Name 'schedule' -Default 'daily')
+        Time = [string](Get-JsonProperty -Object $DriftCheck -Name 'time' -Default '10:00')
+    }
+}
+
+function Get-DevBoxDriftTaskName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$BaseName)
+    return ('DevBox-DriftCheck-' + $BaseName)
+}
+
+function Get-DevBoxCurrentUserId {
+    <#
+    .SYNOPSIS
+        DOMAIN\user of the current Windows user (principal of the per-user scheduled task).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    try { return [System.Security.Principal.WindowsIdentity]::GetCurrent().Name }
+    catch { return ([Environment]::UserDomainName + '\' + [Environment]::UserName) }
+}
+
+function Get-DevBoxDriftTaskCommand {
+    <#
+    .SYNOPSIS
+        Program and arguments of the drift check task: cmd.exe redirects the output of
+        "wsl.exe -d <distro> -u <user> -- devbox check --json" byte for byte to the output file.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$UserName,
+        [Parameter(Mandatory = $true)][string]$OutputFile,
+        [Parameter(Mandatory = $true)][string]$ErrorFile
+    )
+    if (-not (Test-DevBoxDistroName -Name $Name)) { throw "Invalid distribution name '$Name'." }
+    if ($UserName -notmatch $script:LinuxUserPattern) { throw "Invalid user name '$UserName'." }
+    foreach ($f in @($OutputFile, $ErrorFile)) {
+        if ($f -match '["%!^&|<>\r\n]') { throw "The drift check output path '$f' contains a character that cmd.exe would interpret." }
+    }
+    $line = 'wsl.exe -d ' + $Name + ' -u ' + $UserName + ' -- devbox check --json > "' + $OutputFile + '" 2> "' + $ErrorFile + '"'
+    return [pscustomobject]@{ Execute = 'cmd.exe'; Argument = ('/d /s /c "' + $line + '"') }
+}
+
+function Register-DevBoxDriftCheckTask {
+    <#
+    .SYNOPSIS
+        Registers (or replaces) the per-user scheduled task that runs "devbox check --json" in the
+        distro and writes the result to <outputDir>\devbox-check-<base name>.json, where the
+        device management agent collects it. Runs as the logged-on user, no elevation.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseCompatibleCmdlets', '', Justification = 'ScheduledTasks is a Windows module available to Windows PowerShell 5.1 and PowerShell 7 on Windows; the core-6.1.0 compatibility profile does not list it.')]
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$UserName,
+        [Parameter(Mandatory = $true)][string]$OutputDir,
+        [ValidateSet('daily', 'logon')][string]$Schedule = 'daily',
+        [string]$Time = '10:00'
+    )
+    $taskName = Get-DevBoxDriftTaskName -BaseName $BaseName
+    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail 'the ScheduledTasks module is not available: task not registered'
+        return $false
+    }
+    $outFile = Join-Path $OutputDir ('devbox-check-' + $BaseName + '.json')
+    $errFile = Join-Path $OutputDir ('devbox-check-' + $BaseName + '.err')
+    try {
+        $cmd = Get-DevBoxDriftTaskCommand -Name $Name -UserName $UserName -OutputFile $outFile -ErrorFile $errFile
+        $at = [datetime]::ParseExact($Time, 'HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('not registered: ' + $_.Exception.Message)
+        return $false
+    }
+    $when = 'at logon'
+    if ($Schedule -eq 'daily') { $when = 'daily at ' + $Time }
+    if (-not $PSCmdlet.ShouldProcess($taskName, ('Register the scheduled task running devbox check --json in ' + $Name + ' ' + $when + ', output ' + $outFile))) { return $false }
+    try {
+        if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) { $null = New-Item -ItemType Directory -Path $OutputDir -Force }
+        $userId = Get-DevBoxCurrentUserId
+        $action = New-ScheduledTaskAction -Execute $cmd.Execute -Argument $cmd.Argument
+        if ($Schedule -eq 'logon') { $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId }
+        else { $trigger = New-ScheduledTaskTrigger -Daily -At $at }
+        $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+        $taskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
+        $null = Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Description ('DevBox isolation drift check (devbox check --json in ' + $Name + '), written to ' + $outFile) -Force -ErrorAction Stop
+    }
+    catch {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('could not be registered: ' + $_.Exception.Message)
+        return $false
+    }
+    Add-DevBoxResult -Name 'Drift check task' -Status Ok -Detail ($taskName + ': devbox check --json in ' + $Name + ' as ' + $UserName + ', ' + $when + ', output ' + $outFile)
+    return $true
+}
+
+function Unregister-DevBoxDriftCheckTask {
+    <#
+    .SYNOPSIS
+        Removes the drift check task of a base name. With -Name, only when the task targets that
+        distribution (an uninstalled old version does not remove the task of the current one).
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseCompatibleCmdlets', '', Justification = 'ScheduledTasks is a Windows module available to Windows PowerShell 5.1 and PowerShell 7 on Windows; the core-6.1.0 compatibility profile does not list it.')]
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [string]$Name
+    )
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $false }
+    $taskName = Get-DevBoxDriftTaskName -BaseName $BaseName
+    $task = @(Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue) | Select-Object -First 1
+    if (-not $task) { return $false }
+    if ($Name) {
+        $arguments = @(foreach ($a in @($task.Actions)) { [string]$a.Arguments }) -join ' '
+        if ($arguments -notlike ('* -d ' + $Name + ' *')) { return $false }
+    }
+    if (-not $PSCmdlet.ShouldProcess($taskName, 'Unregister the drift check scheduled task')) { return $false }
+    try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop }
+    catch {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('could not be removed: ' + $_.Exception.Message)
+        return $false
+    }
+    Add-DevBoxResult -Name 'Drift check task' -Status Ok -Detail ($taskName + ' removed')
+    return $true
+}
+
+# ---------------------------------------------------------------------------------------------
 # Self-test (#26)
 # ---------------------------------------------------------------------------------------------
 function ConvertFrom-DevBoxSelfTestOutput {
@@ -2614,6 +2760,7 @@ function Invoke-DevBoxInstaller {
             return 1
         }
         $done = Uninstall-DevBoxDistro -Name $name -Force:$Force
+        if ($done) { $null = Unregister-DevBoxDriftCheckTask -BaseName $settings.BaseName -Name $name }
         $null = Write-DevBoxSummary
         if ($done -or $whatIf) { return 0 }
         return 1
@@ -2744,12 +2891,14 @@ function Invoke-DevBoxInstaller {
     }
 
     # Default user (#25) before the config so that ~/.m2 of that user is populated.
+    $defaultUser = $null
     if ($isNew) {
         $user = $settings.UserName
         if (-not $user -and $oldUser -and $oldUser -ne 'root') { $user = $oldUser }
         if (-not $user) { $user = ConvertTo-DevBoxUserName -Name ([string]$env:USERNAME) }
         Write-DevBoxLog -Message ('Creating the default user ' + $user) -Level Step
         $created = Invoke-DevBoxCreateUser -Name $name -UserName $user
+        $defaultUser = $user
         if (-not $created -and -not $whatIf) {
             $null = Write-DevBoxSummary -Title 'User creation failed'
             return 1
@@ -2775,6 +2924,20 @@ function Invoke-DevBoxInstaller {
     }
     else {
         Write-DevBoxLog -Message ('What if: store the LLM API key with devbox set-secret ' + $settings.SecretName + ' (asked interactively if not given)') -Level Info
+    }
+
+    # Scheduled drift check (#61): opt-in; turning it off removes the task.
+    if ($settings.DriftCheck.Enabled) {
+        if (-not $defaultUser) { $defaultUser = Get-DevBoxDefaultUser -Name $name }
+        if (-not $defaultUser -or $defaultUser -eq 'root') {
+            Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('not registered: the default user of ' + $name + ' is unknown or root')
+        }
+        else {
+            $null = Register-DevBoxDriftCheckTask -BaseName $settings.BaseName -Name $name -UserName $defaultUser -OutputDir $settings.DriftCheck.OutputDir -Schedule $settings.DriftCheck.Schedule -Time $settings.DriftCheck.Time
+        }
+    }
+    else {
+        $null = Unregister-DevBoxDriftCheckTask -BaseName $settings.BaseName
     }
     Stop-DevBoxDistro -Name $name
 

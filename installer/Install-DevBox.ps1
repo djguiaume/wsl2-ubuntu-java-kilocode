@@ -18,7 +18,9 @@
          (wslconfig.manage: true; default false: .wslconfig is left untouched),
       6. creates the default user, streams config/ into the distro as a tar on stdin (no drive
          mounts), stores the LLM API key, restarts the distro,
-      7. runs the self-test and writes Install-DevBox-<timestamp>.log beside this script.
+      7. registers the per-user drift check scheduled task when driftCheck.enabled is true
+         (removes it otherwise),
+      8. runs the self-test and writes Install-DevBox-<timestamp>.log beside this script.
 
     The installer never elevates and never changes Windows features: when something needs an
     administrator it stops with a message for the IT team.
@@ -47,7 +49,8 @@
 .PARAMETER ConfigOnly
     Re-apply config/ and the API key to the installed distro; do not install anything.
 .PARAMETER Uninstall
-    Unregister the distro after confirmation (deletes every file inside it).
+    Unregister the distro after confirmation (deletes every file inside it) and remove its drift
+    check scheduled task.
 .PARAMETER Migrate
     Copy home, Git config and ~/.m2/repository from -From into the current distro, then offer to
     unregister -From.

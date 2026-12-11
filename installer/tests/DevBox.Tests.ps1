@@ -923,6 +923,94 @@ Describe 'Self-test' {
     }
 }
 
+Describe 'Drift check task (#61)' {
+    BeforeAll {
+        $script:CreatedStubs = @(. (Join-Path $PSScriptRoot 'ScheduledTaskStubs.ps1'))
+    }
+    AfterAll {
+        foreach ($n in $script:CreatedStubs) { Remove-Item -Path ('function:global:' + $n) }
+    }
+    BeforeEach {
+        $null = Initialize-DevBoxLog -Directory $TestDrive
+        $script:out = Join-Path $TestDrive ('drift-' + [guid]::NewGuid().ToString('N'))
+        Mock -ModuleName DevBox Get-DevBoxCurrentUserId { 'CORP\jdoe' }
+        Mock -ModuleName DevBox Register-ScheduledTask { }
+        Mock -ModuleName DevBox Get-ScheduledTask { }
+        Mock -ModuleName DevBox Unregister-ScheduledTask { }
+    }
+    It 'reads the opt-in settings with their defaults' {
+        $d = Get-DevBoxDriftCheckSetting -DriftCheck $null
+        $d.Enabled | Should -BeFalse
+        $d.Schedule | Should -Be 'daily'
+        $d.Time | Should -Be '10:00'
+        $d.OutputDir | Should -BeLike '*DevBox?drift'
+        (Get-DevBoxDriftCheckSetting -DriftCheck ([pscustomobject]@{ enabled = $true; outputDir = 'D:\drift'; schedule = 'logon' })).Schedule | Should -Be 'logon'
+    }
+    It 'runs devbox check --json as the default user and redirects it byte for byte with cmd.exe' {
+        $c = Get-DevBoxDriftTaskCommand -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputFile 'C:\Users\J D\AppData\Local\DevBox\drift\devbox-check-DevBox.json' -ErrorFile 'C:\x\e.err'
+        $c.Execute | Should -Be 'cmd.exe'
+        $c.Argument | Should -Be '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "C:\Users\J D\AppData\Local\DevBox\drift\devbox-check-DevBox.json" 2> "C:\x\e.err""'
+    }
+    It 'refuses names and paths that cmd.exe would interpret (<Case>)' -ForEach @(
+        @{ Case = 'distro'; Name = 'a&b'; User = 'jdoe'; Out = 'C:\o.json' }
+        @{ Case = 'user'; Name = 'DevBox'; User = 'x;rm'; Out = 'C:\o.json' }
+        @{ Case = 'path with %'; Name = 'DevBox'; User = 'jdoe'; Out = 'C:\%TEMP%\o.json' }
+        @{ Case = 'path with quote'; Name = 'DevBox'; User = 'jdoe'; Out = 'C:\a"&calc&"\o.json' }
+    ) {
+        { Get-DevBoxDriftTaskCommand -Name $Name -UserName $User -OutputFile $Out -ErrorFile 'C:\e.err' } | Should -Throw
+    }
+    It 'registers a per-user, non-elevated daily task and creates the output folder' {
+        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out -Schedule daily -Time '10:30' | Should -BeTrue
+        Test-Path $out | Should -BeTrue
+        $expectedArgs = '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "' + (Join-Path $out 'devbox-check-DevBox.json') + '" 2> "' + (Join-Path $out 'devbox-check-DevBox.err') + '""'
+        Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+            $a = @($Action)[0]
+            $t = @($Trigger)[0]
+            $TaskName -eq 'DevBox-DriftCheck-DevBox' -and $TaskPath -eq '\' -and $Force -and
+            $a.Execute -eq 'cmd.exe' -and $a.Arguments -eq $expectedArgs -and
+            $Principal.UserId -eq 'CORP\jdoe' -and [string]$Principal.LogonType -eq 'Interactive' -and [string]$Principal.RunLevel -eq 'Limited' -and
+            (($t.PSObject.Properties['Daily'] -and $t.Daily -and $t.At.Hour -eq 10 -and $t.At.Minute -eq 30) -or ([string]$t.StartBoundary -like '*T10:30:00*'))
+        }
+        (@(Get-DevBoxResult | Where-Object Name -EQ 'Drift check task')).Status | Should -Be 'Ok'
+    }
+    It 'registers an at-logon trigger for the current user' {
+        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out -Schedule logon | Should -BeTrue
+        Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+            $t = @($Trigger)[0]
+            ($t.PSObject.Properties['AtLogOn'] -and $t.AtLogOn -and $t.User -eq 'CORP\jdoe') -or ([string]$t.UserId -eq 'CORP\jdoe')
+        }
+    }
+    It 'changes nothing with -WhatIf' {
+        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out -WhatIf | Should -BeFalse
+        Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 0
+        Test-Path $out | Should -BeFalse
+    }
+    It 'warns instead of failing when the task cannot be registered' {
+        Mock -ModuleName DevBox Register-ScheduledTask { throw 'Access is denied' }
+        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out | Should -BeFalse
+        (@(Get-DevBoxResult | Where-Object Name -EQ 'Drift check task')).Detail | Should -BeLike '*Access is denied*'
+    }
+    It 'warns when the ScheduledTasks module is not available' {
+        Mock -ModuleName DevBox Get-Command { $null } -ParameterFilter { $Name -eq 'Register-ScheduledTask' }
+        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out | Should -BeFalse
+        (@(Get-DevBoxResult | Where-Object Name -EQ 'Drift check task')).Status | Should -Be 'Warn'
+    }
+    It 'removes the task, only when it targets the given distribution' {
+        Mock -ModuleName DevBox Get-ScheduledTask { [pscustomobject]@{ TaskName = 'DevBox-DriftCheck-DevBox'; Actions = @([pscustomobject]@{ Execute = 'cmd.exe'; Arguments = '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "x" 2> "y""' }) } }
+        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.0.0' | Should -BeFalse
+        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
+        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -WhatIf | Should -BeFalse
+        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
+        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' | Should -BeTrue
+        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' | Should -BeTrue
+        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 2 -Exactly -ParameterFilter { $TaskName -eq 'DevBox-DriftCheck-DevBox' -and $TaskPath -eq '\' }
+    }
+    It 'does nothing when there is no task' {
+        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' | Should -BeFalse
+        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
+    }
+}
+
 Describe 'Log file' {
     It 'is created beside the script' {
         $dir = Join-Path $TestDrive 'logdir'

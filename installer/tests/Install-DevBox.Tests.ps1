@@ -8,6 +8,7 @@ BeforeAll {
     $script:InstallerDir = Join-Path $repoRoot 'installer'
     Import-Module (Join-Path $InstallerDir 'DevBox.psm1') -Force
     $script:RepoRoot = $repoRoot
+    $script:CreatedStubs = @(. (Join-Path $PSScriptRoot 'ScheduledTaskStubs.ps1'))
 
     # A release bundle prepared by IT: image, SHA256SUMS, .sigstore.json, cosign.exe, config/ and
     # ide/, sealed with devbox-seal.psd1 (the Authenticode signature itself is mocked).
@@ -44,8 +45,16 @@ BeforeAll {
     }
 }
 
+AfterAll {
+    foreach ($n in $script:CreatedStubs) { Remove-Item -Path ('function:global:' + $n) }
+}
+
 Describe 'Invoke-DevBoxInstaller' {
     BeforeEach {
+        Mock -ModuleName DevBox Get-DevBoxCurrentUserId { 'CORP\jdoe' }
+        Mock -ModuleName DevBox Register-ScheduledTask { }
+        Mock -ModuleName DevBox Get-ScheduledTask { }
+        Mock -ModuleName DevBox Unregister-ScheduledTask { }
         Mock -ModuleName DevBox Write-Host { }
         Mock -ModuleName DevBox Test-DevBoxIsWindows { $true }
         Mock -ModuleName DevBox Test-DevBoxIsElevated { $false }
@@ -167,6 +176,55 @@ Describe 'Invoke-DevBoxInstaller' {
             Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'hh-ok') | Should -Be 0
             (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Status | Should -Be 'Ok'
             (@(Get-DevBoxResult | Where-Object Name -EQ 'Hyper-V firewall')).Status | Should -Be 'Ok'
+        }
+    }
+
+    Context 'scheduled drift check (#61)' {
+        BeforeEach {
+            $script:DriftDir = Join-Path $TestDrive ('drift-' + [guid]::NewGuid().ToString('N'))
+            $script:EnableDrift = { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.driftCheck.enabled = $true; $j.driftCheck.outputDir = $script:DriftDir; $j.user.name = 'jdoe' } }
+        }
+        It 'registers no task by default' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'nodrift') | Should -Be 0
+            Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 0
+        }
+        It 'registers the task for the new distro and its default user when driftCheck.enabled is true' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle -Prepare $EnableDrift
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'drift') | Should -Be 0
+            Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                $TaskName -eq 'DevBox-DriftCheck-DevBox' -and @($Action)[0].Arguments -like ('/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "' + $script:DriftDir + '*devbox-check-DevBox.json" 2> *')
+            }
+            Test-Path $DriftDir | Should -BeTrue
+        }
+        It 'registers it on -ConfigOnly with the existing default user' {
+            Initialize-FakeWsl -Distros @{ 'DevBox-1.0.0' = @{ Version = '1.0.0'; User = 'olduser' } }
+            $b = Initialize-TestBundle -Prepare $EnableDrift
+            Invoke-DevBoxInstaller -BundleDir $b -ConfigOnly -SkipSelfTest | Should -Be 0
+            Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 1 -Exactly -ParameterFilter { @($Action)[0].Arguments -like '*wsl.exe -d DevBox-1.0.0 -u olduser -- devbox check --json*' }
+        }
+        It 'removes an existing task when driftCheck is turned off' {
+            Initialize-FakeWsl -Distros @{ 'DevBox-1.0.0' = @{ Version = '1.0.0'; User = 'jdoe' } }
+            Mock -ModuleName DevBox Get-ScheduledTask { [pscustomobject]@{ TaskName = 'DevBox-DriftCheck-DevBox'; Actions = @([pscustomobject]@{ Arguments = '/d /s /c "wsl.exe -d DevBox-1.0.0 -u jdoe -- devbox check --json > "x" 2> "y""' }) } }
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -ConfigOnly -SkipSelfTest | Should -Be 0
+            Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 1 -Exactly
+        }
+        It '-Uninstall removes the task of the removed distribution' {
+            Initialize-FakeWsl -Distros @{ 'DevBox-1.2.0' = @{ Version = '1.2.0'; User = 'jdoe' } }
+            Mock -ModuleName DevBox Get-ScheduledTask { [pscustomobject]@{ TaskName = 'DevBox-DriftCheck-DevBox'; Actions = @([pscustomobject]@{ Arguments = '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "x" 2> "y""' }) } }
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -Uninstall -Force -Confirm:$false | Should -Be 0
+            Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 1 -Exactly -ParameterFilter { $TaskName -eq 'DevBox-DriftCheck-DevBox' }
+        }
+        It '-Uninstall -WhatIf keeps the task' {
+            Initialize-FakeWsl -Distros @{ 'DevBox-1.2.0' = @{ Version = '1.2.0'; User = 'jdoe' } }
+            Mock -ModuleName DevBox Get-ScheduledTask { [pscustomobject]@{ TaskName = 'DevBox-DriftCheck-DevBox'; Actions = @([pscustomobject]@{ Arguments = 'wsl.exe -d DevBox-1.2.0 -u jdoe x' }) } }
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -Uninstall -WhatIf | Should -Be 0
+            Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
         }
     }
 

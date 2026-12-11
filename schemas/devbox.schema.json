@@ -91,6 +91,17 @@
       "properties": {
         "enabled": { "type": "boolean", "default": true }
       }
+    },
+    "driftCheck": {
+      "type": "object",
+      "description": "Opt-in per-user Windows scheduled task running 'devbox check --json' in the distro and writing the result to outputDir for the device management agent.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "outputDir": { "type": "string", "minLength": 3, "pattern": "^[^\"%!^&|<>]*(%[A-Za-z0-9_()]+%[^\"%!^&|<>]*)*$", "default": "%LOCALAPPDATA%\\DevBox\\drift", "description": "Folder of devbox-check-<distro base name>.json; environment variables such as %LOCALAPPDATA% are expanded." },
+        "schedule": { "type": "string", "enum": ["daily", "logon"], "default": "daily" },
+        "time": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "default": "10:00", "description": "Local time of the daily run (HH:mm)." }
+      }
     }
   }
 }
