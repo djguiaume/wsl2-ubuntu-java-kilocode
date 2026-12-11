@@ -1,0 +1,9 @@
+dist/
+out/
+*.wsl
+*.tar.gz
+.cache/
+.graphify/branch.json
+.graphify/worktree.json
+.graphify/needs_update
+.graphify/cache/
