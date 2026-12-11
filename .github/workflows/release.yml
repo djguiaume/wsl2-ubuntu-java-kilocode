@@ -237,8 +237,16 @@ jobs:
         run: |
           args=()
           if [ "${PRERELEASE}" = true ]; then args+=(--prerelease); fi
-          gh release create "${GITHUB_REF_NAME}" release/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "${GITHUB_REF_NAME}" \
-            --notes-file release-notes.md \
-            --verify-tag "${args[@]}"
+          # The tag may have been created with "Draft a new release" on github.com, which also
+          # creates the release: then attach the assets and replace the notes instead.
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release/* --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" --notes-file release-notes.md "${args[@]}"
+          else
+            gh release create "${GITHUB_REF_NAME}" release/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md \
+              --verify-tag "${args[@]}"
+          fi
