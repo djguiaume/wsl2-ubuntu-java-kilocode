@@ -294,3 +294,100 @@ Defender for Endpoint hunting ideas for the same baseline are in
 - Configuration-only change: ship the same bundle with the new `config/`; users (or your tooling)
   run `.\Install-DevBox.ps1 -ConfigOnly`.
 - Supported versions and security fix timelines: [support-policy.md](support-policy.md).
+
+---
+
+The sections below cover secrets, data protection and licensing. They apply whatever the
+installer version.
+
+## LLM API keys
+
+The installer stores the key in `/etc/kilo/secrets/llm-api-key` (mode 0400, owned by the default
+user). Kilo needs to read it, so **every process of that user can read it too**: the assistant's
+shell tool, Maven builds and plugins, test code, and any Windows process of the user through
+`wsl -u root` or `\\wsl.localhost`. Plan for the key to leak and limit what a leaked key is worth.
+
+| Rule | Why |
+|------|-----|
+| One **personal** key per developer, issued by the LLM gateway | The gateway logs then attribute every request to a person. A shared team key removes attribution: you cannot tell who sent a prompt or revoke one person's access without breaking everyone. |
+| **Short-lived** keys (for example 30 to 90 days), with expiry enforced by the gateway | Bounds the use of a copied key. |
+| Scope the key to the LLM gateway only, with a rate or cost limit | A leaked key cannot reach other services. |
+| Revoke on leave, on device loss, and after any suspected leak | |
+| Never put a key in `config/`, in `kilo.jsonc` or in a project | `config/` is distributed to every user and copied in clear (see [Credentials and the `config/` folder](#credentials-and-the-config-folder)). |
+
+Rotation (by the developer, or by your tooling in the user's context):
+
+1. Issue the new key at the gateway.
+2. Run `.\Install-DevBox.ps1 -ConfigOnly` from the bundle folder and paste the new key at the
+   prompt, or pass it with `-ApiKey (Read-Host -AsSecureString)` or the environment variable
+   named by `llm.apiKeyEnvVar`. The key goes to `devbox set-secret` on stdin and replaces the file.
+3. Check that Kilo works (`devbox selftest`), then revoke the old key at the gateway.
+
+If your tooling passes the key through `llm.apiKeyEnvVar`, set the variable for that process only,
+never as a persistent user or machine environment variable.
+
+## Credentials and the `config/` folder
+
+Do not put credentials, tokens or private keys anywhere in `config/`, in particular not in
+`maven/settings.xml` (`<server>` passwords). The folder is not a secret store:
+
+- it is distributed unchanged to every developer of the team;
+- at each install and `-ConfigOnly` run, the installer packs `config/` (and `ide/`) into a tar file
+  `devbox-config-<guid>.tar` in the user's `%TEMP%`, in clear, and deletes it after
+  `devbox apply-config` returns (a crash can leave it behind);
+- the installer log `Install-DevBox-<timestamp>.log` is written next to the installer in the
+  bundle folder (or in `%TEMP%` if that folder is read-only), so anyone who can read the bundle
+  folder can read past logs.
+
+Keep repository manager credentials per developer, in environment variables read by
+`settings.xml` (`${env.MAVEN_REPO_USERNAME}`, `${env.MAVEN_REPO_PASSWORD}`, see section 2.3), and
+MCP tokens in `devbox set-secret`.
+
+## Data protection
+
+All work in DevBox (source code, local Git history, `~/.m2/repository`, Kilo sessions, secrets)
+lives in one virtual disk, `ext4.vhdx`, under `distro.installDir`, by default
+`%LOCALAPPDATA%\DevBox\<distro name>\`. It is not encrypted by WSL.
+
+| Topic | Rule |
+|-------|------|
+| Backup | DevBox has no backup. Developers push their work to the Git server; anything not pushed is lost with the virtual disk. Do not rely on Windows profile backup of `%LOCALAPPDATA%` (the disk is large and changes constantly). |
+| Disk encryption | Require host disk encryption (for example BitLocker) on every machine that runs DevBox. It is the only protection of the virtual disk at rest. |
+| Uninstall | `.\Install-DevBox.ps1 -Uninstall` runs `wsl --unregister`, which **deletes the virtual disk and everything in it**, without a recycle bin. The installer asks first unless `-Force` is given. |
+| Retention | When a developer leaves or a machine is reassigned, unregister their DevBox distros (or wipe the profile) as part of the usual device process. Old versions kept after an upgrade (answering **No** to removal) keep a full copy of the home until unregistered. |
+| Windows access | Any Windows process of the user can read the distro's files through `\\wsl.localhost` while it runs. Host EDR and the user's Windows account protection apply. |
+
+What the upgrade migration copies ([upgrade.md](upgrade.md#migration)):
+
+- **What**: the whole home directory of the old default user (projects, Git configuration, SSH
+  keys, `~/.m2/repository`, shell files), except `~/.m2/settings.xml`, `~/.cache` and
+  `~/.vscode-server/bin`. Nothing outside the home is copied.
+- **As which user**: `tar` runs as **root** in both distros (`wsl -d <distro> -u root`), keeping
+  permissions and numeric owners. Afterwards root runs `chown -R <user>:` on the new home so that
+  the new default user owns every file.
+- **How**: through a pipe between two `wsl.exe` processes started by `cmd.exe`. No copy is written
+  to a Windows drive or to `%TEMP%`.
+- **After**: the old distro, with its full copy of the data, stays until the user agrees to
+  unregister it.
+
+## Licences and redistribution
+
+This repository is licensed under the [Apache License 2.0](../LICENSE). The image redistributes
+Ubuntu packages, Eclipse Temurin (GPLv2 with Classpath Exception), Apache Maven (Apache 2.0) and
+the Kilo CLI (MIT); see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The full
+per-package list with licences is the SBOM attached to each release.
+
+### IDE binaries and redistribution terms
+
+The `ide/` folder is your organisation's redistribution, not this project's. Before you place
+VS Code Server, VS Code extensions, a JetBrains IDE backend or JetBrains plugins in a bundle,
+check the vendor licence terms with your legal or software asset team:
+
+- VS Code Server and the Remote WSL extension are covered by Microsoft's product licence terms,
+  which restrict redistribution and use with non-Microsoft products.
+- JetBrains IDE backends are covered by the JetBrains licence for your edition and need valid
+  licences for every user; internal redistribution must stay within those terms.
+- Extensions and plugins (including the Kilo extension and plugin) each have their own licence;
+  check each one.
+
+Distribute the bundle only inside the organisation that holds those licences.

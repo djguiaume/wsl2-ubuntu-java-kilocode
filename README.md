@@ -24,8 +24,8 @@ See [docs/architecture.md](docs/architecture.md) for the layout and the interfac
 | For | Document |
 |-----|----------|
 | Developers | [User guide](docs/user-guide.md): install, JDK switching, Maven, Kilo CLI, VS Code, IntelliJ, upgrade |
-| IT administrators | [Admin guide](docs/admin-guide.md): preparing the bundle and `config/`, signatures, distribution, drift check |
+| IT administrators | [Admin guide](docs/admin-guide.md): preparing the bundle and `config/`, signatures, distribution, drift check, API keys, data protection, licences |
 | Support | [Troubleshooting](docs/troubleshooting.md) |
 | Everyone | [Support policy](docs/support-policy.md), [upgrade and migration](docs/upgrade.md) |
 | Security and platform | [Threat model](docs/threat-model.md), [host policy pack](docs/host-policy.md), [hardening exceptions](docs/hardening-exceptions.md), [signing and verification](docs/signing.md), [CI](docs/ci.md), [architecture](docs/architecture.md), [config templates](config-templates/README.md) |
-| Project | [Proof-of-concept findings](docs/poc/README.md), [pilot plan](docs/pilot/plan.md), [pilot findings](docs/pilot/findings.md) |
+| Project | [Licence](LICENSE) (Apache 2.0), [third-party notices](THIRD-PARTY-NOTICES.md), [proof-of-concept findings](docs/poc/README.md), [pilot plan](docs/pilot/plan.md), [pilot findings](docs/pilot/findings.md) |
