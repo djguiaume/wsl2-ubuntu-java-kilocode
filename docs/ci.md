@@ -171,13 +171,19 @@ pwsh -c ./ci/run-psscriptanalyzer.ps1
 
 ## release.yml (#10, #38)
 
-Trigger: a pushed tag `vX.Y.Z` (optionally `-prerelease`). Steps:
+Trigger: a pushed tag `vX.Y.Z` (optionally `-prerelease`). The controls around it (rulesets,
+environment, who may tag) are in [release-process.md](release-process.md). Steps:
 
-1. `check-version`: the tag must equal `v` + `VERSION`, otherwise the release stops.
+1. `check-version` (`contents: read`): the tag must equal `v` + `VERSION`, and the tagged commit
+   must be an ancestor of `origin/main` (main is fetched explicitly; checkout keeps
+   `persist-credentials: false`), otherwise the release stops before any build. Versions `0.x`
+   and versions with a `-suffix` are flagged as pre-releases.
 2. `build`: calls `build.yml` with `release: true` (same jobs and gates as every build, plus the
    `oci-image` artifact). The release is published only if every build job passed, including the
    vulnerability gate, the Windows smoke test and the Pester tests.
-3. `publish` (`contents: write`, `packages: write`, `id-token: write`, `attestations: write`):
+3. `publish` (`contents: write`, `packages: write`, `id-token: write`, `attestations: write`),
+   in the protected environment `release`: the job waits until a required reviewer approves it,
+   and the environment only accepts deployments from `v*` tags. Then:
    - `cosign sign-blob --bundle` of the `.wsl` (keyless, GitHub OIDC);
    - adds `toolbox-wsl-<version>.wsl.sigstore.json` into the bundle zip and its `SHA256SUMS`
      (`ci/bundle-add-files.sh`), then signs the zip;
@@ -186,13 +192,18 @@ Trigger: a pushed tag `vX.Y.Z` (optionally `-prerelease`). Steps:
      digest with `cosign sign`;
    - SLSA build provenance (`actions/attest-build-provenance`) for the `.wsl`, the zip and the
      image (the image attestation is also pushed to the registry);
-   - writes `SHA256SUMS` of all assets and the release notes (`ci/release-notes.sh`, includes
-     the scan summary), and creates the GitHub release.
+   - SBOM attestations (`actions/attest` with `sbom-path`, CycloneDX) for the `.wsl` and the zip
+     (`toolbox-wsl` SBOM and `sbom-extra`) and for the image (pushed to the registry); the job
+     fails if an SBOM exceeds the 16 MB attestation limit;
+   - writes `SHA256SUMS` of all assets, signs it (`SHA256SUMS.sigstore.json`) and verifies the
+     signature;
+   - writes the release notes (`ci/release-notes.sh`, includes the scan summary) and creates the
+     GitHub release, as a pre-release for `0.x` and `-suffix` versions.
 
 Release assets: `devbox-bundle-<version>.zip`, `devbox-bundle-<version>.zip.sigstore.json`,
 `toolbox-wsl-<version>.wsl`, `.wsl.sha256`, `.wsl.sigstore.json`,
 `toolbox-{oci,wsl}-<version>.{spdx,cdx}.json`, `sbom-extra-<version>.cdx.json`,
-`scan-summary-<version>.md`, `SHA256SUMS`.
+`scan-summary-<version>.md`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`.
 
 Limits and one-time settings:
 
@@ -201,11 +212,12 @@ Limits and one-time settings:
 - The first push creates the `toolbox-oci` package as private; it is linked to the repository
   through the `org.opencontainers.image.source` label. Change its visibility in the package
   settings if it must be pulled anonymously.
-- To make a release, bump `VERSION` in a commit on `main`, then `git tag vX.Y.Z && git push --tags`.
+- To make a release, bump `VERSION` in a pull request into `main`, then tag the merge commit and
+  push the tag (maintainers only), see [release-process.md](release-process.md#making-a-release).
 
 ## rescan.yml (#37)
 
-Weekly and on demand (`tag` input, default: latest release):
+Weekly and on demand (`tag` input, default: the newest release, pre-releases included):
 
 1. Downloads `toolbox-wsl-<version>.wsl` from the release, checks its SHA-256 and its cosign
    signature, extracts the root filesystem.

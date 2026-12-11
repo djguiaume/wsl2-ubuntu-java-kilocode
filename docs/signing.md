@@ -141,3 +141,50 @@ Notes:
 - Any change to a signed script invalidates its signature: sign after the last edit.
 - The `.ps1` files must keep their encoding (UTF-8 with BOM is recommended for Windows
   PowerShell 5.1) when edited before signing.
+
+## Signed checksums and SBOM attestations (release workflow, #66)
+
+Audit finding L2. Besides the `.wsl`, the bundle zip and the image, `release.yml` signs the list of
+checksums and attests the SBOMs, so that the SBOMs and the scan summary are covered by a
+signature and not only by an unsigned `SHA256SUMS`:
+
+| Release file | Signature or attestation |
+|--------------|--------------------------|
+| `SHA256SUMS` (SHA-256 of every asset, SBOMs and `scan-summary-<version>.md` included) | `SHA256SUMS.sigstore.json` (cosign keyless, same identity as the other blobs) |
+| `toolbox-wsl-<version>.cdx.json` | SBOM attestation (predicate `https://cyclonedx.org/bom`) for `toolbox-wsl-<version>.wsl` and `devbox-bundle-<version>.zip` |
+| `sbom-extra-<version>.cdx.json` (binaries installed outside apt) | SBOM attestation for the same two files |
+| `toolbox-oci-<version>.cdx.json` | SBOM attestation for `ghcr.io/<owner>/toolbox-oci@<digest>`, also pushed to the registry |
+
+The attestations are made by `actions/attest` with the GitHub OIDC identity of the `publish` job of
+`release.yml`, which runs in the protected `release` environment
+([release-process.md](release-process.md)).
+
+Verify the signed checksums, then every file against them:
+
+```sh
+VERSION=1.2.3
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/OWNER/REPO/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Verify the SBOM attestations and look at the attested SBOM (GitHub CLI 2.49 or later):
+
+```sh
+gh attestation verify toolbox-wsl-${VERSION}.wsl --repo OWNER/REPO \
+  --predicate-type https://cyclonedx.org/bom \
+  --signer-workflow OWNER/REPO/.github/workflows/release.yml --source-ref refs/tags/v${VERSION}
+gh attestation verify devbox-bundle-${VERSION}.zip --repo OWNER/REPO --predicate-type https://cyclonedx.org/bom
+gh attestation verify "oci://ghcr.io/owner/toolbox-oci:${VERSION}" --repo OWNER/REPO \
+  --predicate-type https://cyclonedx.org/bom
+# save the attested SBOMs of the .wsl (two: Syft SBOM and sbom-extra), one JSON document each
+gh attestation verify toolbox-wsl-${VERSION}.wsl --repo OWNER/REPO \
+  --predicate-type https://cyclonedx.org/bom --format json \
+  --jq '.[].verificationResult.statement.predicate' > attested-sboms.json
+```
+
+Offline: download the attestation bundles with
+`gh attestation download toolbox-wsl-${VERSION}.wsl --repo OWNER/REPO --predicate-type https://cyclonedx.org/bom`
+and verify them as described in [Offline verification](#offline-verification).

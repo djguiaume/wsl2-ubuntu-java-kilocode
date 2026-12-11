@@ -13,6 +13,20 @@ repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY not set}"
 server="${GITHUB_SERVER_URL:-https://github.com}"
 image_repo="${image_ref%@*}"
 
+if [[ "${version}" == 0.* ]]; then
+  cat <<MD
+> **Pre-release.** Versions \`0.x\` are proof-of-concept and pilot builds, supported on a best-effort
+> basis only ([support policy](${server}/${repo}/blob/v${version}/docs/support-policy.md)). The
+> installer and the isolation settings have not yet been validated end to end on WSL2.
+
+MD
+elif [[ "${version}" == *-* ]]; then
+  cat <<MD
+> **Pre-release** (${version#*-}): for testing before the final ${version%%-*} release.
+
+MD
+fi
+
 cat <<MD
 Developer toolbox ${version}: WSL image (Ubuntu, Temurin JDK 8/17/21, Maven, Kilo Code) and its
 installer bundle for restricted enterprise environments.
@@ -23,22 +37,30 @@ installer bundle for restricted enterprise environments.
 |------|---------|
 | \`devbox-bundle-${version}.zip\` | Install bundle: \`Install-DevBox.ps1\`, the .wsl image, \`SHA256SUMS\`, signatures, schemas and \`config/\` templates |
 | \`toolbox-wsl-${version}.wsl\` | WSL image alone (\`wsl --install --from-file\` / \`wsl --import\`) |
-| \`*.sigstore.json\` | Sigstore (cosign keyless) bundles of the .wsl and of the zip |
+| \`*.sigstore.json\` | Sigstore (cosign keyless) bundles of the .wsl, of the zip and of \`SHA256SUMS\` |
 | \`*.spdx.json\`, \`*.cdx.json\` | SBOMs (SPDX and CycloneDX) of the OCI image and the .wsl root filesystem; \`sbom-extra-${version}.cdx.json\` lists the binaries installed outside apt |
 | \`scan-summary-${version}.md\` | Vulnerability scan summary (below) |
-| \`SHA256SUMS\` | SHA-256 of every asset |
+| \`SHA256SUMS\` | SHA-256 of every asset (SBOMs and scan summary included), signed: \`SHA256SUMS.sigstore.json\` |
+
+The CycloneDX SBOMs are also published as signed attestations (GitHub attestations, and in the
+registry for the image).
 
 OCI image: \`${image_repo}:${version}\` (\`${image_ref}\`)
 
 ## Verify
 
 \`\`\`sh
+cosign verify-blob SHA256SUMS \\
+  --bundle SHA256SUMS.sigstore.json \\
+  --certificate-identity "${server}/${repo}/.github/workflows/release.yml@refs/tags/v${version}" \\
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --check --ignore-missing SHA256SUMS
 cosign verify-blob devbox-bundle-${version}.zip \\
   --bundle devbox-bundle-${version}.zip.sigstore.json \\
   --certificate-identity "${server}/${repo}/.github/workflows/release.yml@refs/tags/v${version}" \\
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify devbox-bundle-${version}.zip --repo ${repo}
+gh attestation verify toolbox-wsl-${version}.wsl --repo ${repo} --predicate-type https://cyclonedx.org/bom
 cosign verify ${image_ref} \\
   --certificate-identity "${server}/${repo}/.github/workflows/release.yml@refs/tags/v${version}" \\
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
