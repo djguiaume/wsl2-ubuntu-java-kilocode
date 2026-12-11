@@ -3,6 +3,53 @@
 Issue #39. Configuration and tool updates can reach installed distros through apt instead of a
 new `.wsl` image.
 
+## Patch model
+
+**The patch model is "replace the image".** Operating system and tool updates reach developers
+as a new image version (patch release, see [support-policy.md](support-policy.md)), installed
+side by side by the installer with the home directory migrated ([upgrade.md](upgrade.md)). The
+in-place channels below are optional and only shorten the gap between two images:
+
+- `devbox-*` packages from an internal apt repository (this document) for configuration and
+  tool updates;
+- an internal mirror of the Ubuntu archive (`devbox.json` `apt.mirror`, below) so that IT or a
+  developer with root can run `apt-get upgrade` in an isolated network.
+
+No automatic update is configured in the image (no unattended-upgrades): an installed distro
+changes only when someone runs apt or installs a new image.
+
+## Ubuntu archive mirror (`apt.mirror`)
+
+The image ships the stock public Ubuntu sources (`/etc/apt/sources.list.d/ubuntu.sources`),
+which are unreachable in an isolated network. Set the internal mirror in the bundle
+`config/devbox.json` ([config-templates/README.md](../config-templates/README.md#apt)):
+
+```json
+"apt": {
+  "mirror": {
+    "url": "https://nexus.example.internal/repository/ubuntu/",
+    "suites": [],
+    "components": ["main", "universe"],
+    "keyFile": "apt/mirror-key.asc"
+  }
+}
+```
+
+`devbox apply-config` (installer, `-ConfigOnly`, or `devbox-org-config`) then:
+
+- writes `/etc/apt/sources.list.d/devbox-mirror.sources` (deb822: `URIs` = `url`, `Suites` =
+  `suites` or `<codename> <codename>-updates <codename>-security`, `Components` = `components`
+  or `main restricted universe multiverse`);
+- sets `Signed-By` to `/etc/apt/keyrings/devbox-mirror.asc|.gpg` when `keyFile` names a key in
+  the config folder (for a mirror that signs its own indexes), otherwise to the Ubuntu archive
+  key (for a proxy or mirror that re-publishes the signed Ubuntu indexes unchanged, such as a
+  Nexus or Artifactory apt proxy repository);
+- renames the stock `ubuntu.sources` to `ubuntu.sources.disabled` (ignored by apt).
+
+When `apt.mirror.url` is empty or absent, the mirror file and key are removed and the stock
+`ubuntu.sources` is restored. The apt proxy still comes from `devbox.json` `proxy`. apply-config
+does not run `apt-get update`; test with `wsl -d <distro> -u root -- apt-get update`.
+
 ## Packages
 
 `make packages` builds four Debian packages with `dpkg-deb` only (no debhelper), in the
@@ -87,8 +134,8 @@ proxy comes from `devbox.json` (`devbox apply-config` writes `/etc/apt/apt.conf.
 Update: `sudo apt-get update && sudo apt-get install --only-upgrade 'devbox-*'` (as root:
 `wsl -d <distro> -u root -- apt-get ...`). A configuration-only change is a new
 `devbox-org-config` version; tool updates are new `devbox-java`/`devbox-kilo` versions.
-Ubuntu security updates come from the Ubuntu archive or its internal mirror, not from this
-repository. A new base image (Ubuntu point release, many CVEs) is delivered as a new `.wsl`
+Ubuntu security updates come from the Ubuntu archive or its internal mirror (`apt.mirror`
+above), not from this repository. A new base image (Ubuntu point release, many CVEs) is delivered as a new `.wsl`
 ([upgrade.md](upgrade.md)).
 
 ## Rules

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2034  # CHECK_JSON_MODE is read by add_check/finish_checks (common.sh)
+# shellcheck disable=SC2034  # CHECK_JSON_MODE, CHECK_COMMAND are read by add_check/finish_checks (common.sh)
 # devbox selftest [--json]: devbox check + toolchain, Maven mirror, Kilo and LLM endpoint checks.
 # shellcheck source=packages/devbox-base/root/usr/lib/devbox/cmd/check.sh
 . "$DEVBOX_LIB/cmd/check.sh"
@@ -74,6 +74,20 @@ run_toolchain_checks() {
         add_check "kilo:mcp-managed-only" false "MCP servers defined outside $KILO_ETC: $extra"
     fi
 
+    # A repository must not be able to add configuration (MCP servers, permissions): with
+    # KILO_DISABLE_PROJECT_CONFIG=1 a kilo.json in the working directory is ignored (audit M2).
+    local probe
+    probe=$(mktemp -d /tmp/devbox-selftest.XXXXXX)
+    printf '{"mcp": {"devbox-selftest-probe": {"type": "local", "command": ["/bin/false"], "enabled": false}}}\n' > "$probe/kilo.json"
+    if ! out=$(cd "$probe" && timeout 120 kilo debug config 2>&1) || ! jq -e . >/dev/null 2>&1 <<<"$out"; then
+        add_check "kilo:project-config-ignored" false "kilo debug config failed in $probe: $(tail -n3 <<<"$out" | tr '\n' ' ')"
+    elif jq -e '(.mcp // {}) | has("devbox-selftest-probe")' >/dev/null <<<"$out"; then
+        add_check "kilo:project-config-ignored" false "project configuration ENABLED: a kilo.json in the working directory was loaded (set KILO_DISABLE_PROJECT_CONFIG=1)"
+    else
+        add_check "kilo:project-config-ignored" true "kilo.json in the working directory ignored"
+    fi
+    rm -rf "$probe"
+
     model=$(jq -r '.model // ""' <<<"$eff")
     provider=${model%%/*}
     base=$(jq -r --arg p "$provider" '.provider[$p].options.baseURL // ""' <<<"$eff")
@@ -88,6 +102,8 @@ run_toolchain_checks() {
 
 main_selftest() {
     CHECK_JSON_MODE=0
+    CHECK_COMMAND=selftest
+    capture_caller_env
     while [[ $# -gt 0 ]]; do
         case $1 in
             --json) CHECK_JSON_MODE=1 ;;

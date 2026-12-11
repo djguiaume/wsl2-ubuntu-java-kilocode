@@ -13,6 +13,17 @@
     "https": "",
     "noProxy": "localhost,127.0.0.1,::1"
   },
+  "network": {
+    "egressAllow": []
+  },
+  "apt": {
+    "mirror": {
+      "url": "",
+      "suites": [],
+      "components": [],
+      "keyFile": ""
+    }
+  },
   "wslconfig": {
     "manage": false,
     "networkingMode": "mirrored",

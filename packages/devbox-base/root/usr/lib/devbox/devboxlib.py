@@ -10,6 +10,14 @@ Only the Python standard library is used. Sub-commands:
   xml-check FILE                 exit 0 if FILE is well-formed XML
   maven-mirror FILE              print the first <mirror><url> of a Maven settings.xml
   devbox-proxy FILE              print http/https/no proxy lines (KEY=value) from devbox.json
+  egress-dropin FILE             print the systemd user-slice drop-in for network.egressAllow of
+                                 devbox.json (nothing when unset or empty)
+  apt-mirror-sources FILE CODENAME SIGNED_BY
+                                 print the deb822 sources for apt.mirror of devbox.json (nothing
+                                 when apt.mirror.url is unset or empty)
+  apt-mirror-keyfile FILE        print apt.mirror.keyFile of devbox.json (validated, may be empty)
+  mcp-unmanaged MANAGED FILE...  print the MCP server names defined in the user config FILEs
+                                 that the managed config does not define (one per line)
   json-field FILE PATH           print a field (dot path) of a JSON/JSONC file
   vsix-id FILE                   print publisher.name@version of a VS Code extension package
   zip-topdir FILE                print the single top-level folder of a zip (plugin archives)
@@ -253,6 +261,124 @@ def devbox_proxy(path):
     return res
 
 
+EGRESS_HEADER = """\
+# Managed by `devbox apply-config` from devbox.json network.egressAllow. Do not edit: the file is
+# rewritten or removed on every apply-config.
+# Restricts the network egress of every process in the user slices (login sessions and the
+# user's systemd manager user@.service, which runs inside user-<uid>.slice) to the listed
+# networks plus loopback. Root sessions are exempted by 60-devbox-egress-root.conf.
+# UNTESTED on the WSL2 kernel: needs the unified cgroup v2 hierarchy and cgroup BPF support
+# (docs/host-policy.md, "Per-distro egress restriction").
+"""
+
+
+def egress_allow(path):
+    """Validated, normalised network.egressAllow of devbox.json ([] when unset)."""
+    import ipaddress
+    cfg = load_jsonc(path)
+    net = cfg.get("network") or {}
+    if not isinstance(net, dict):
+        raise SystemExit("devbox.json: network must be an object")
+    allow = net.get("egressAllow")
+    if allow is None:
+        return []
+    if not isinstance(allow, list):
+        raise SystemExit("devbox.json: network.egressAllow must be a list of CIDRs")
+    res = []
+    for a in allow:
+        if not isinstance(a, str):
+            raise SystemExit("devbox.json: network.egressAllow: %r is not a string" % (a,))
+        try:
+            n = ipaddress.ip_network(a.strip(), strict=False)
+        except ValueError:
+            raise SystemExit("devbox.json: network.egressAllow: %r is not an IPv4/IPv6 address or CIDR" % a)
+        if str(n) not in res:
+            res.append(str(n))
+    return res
+
+
+def egress_dropin(path):
+    allow = egress_allow(path)
+    if not allow:
+        return ""
+    lines = [EGRESS_HEADER, "[Slice]", "IPAddressDeny=any", "IPAddressAllow=localhost"]
+    lines += ["IPAddressAllow=%s" % a for a in allow]
+    return "\n".join(lines) + "\n"
+
+
+SAFE_WORD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/+~-]*$")
+
+
+def apt_mirror(path):
+    cfg = load_jsonc(path)
+    apt = cfg.get("apt") or {}
+    m = apt.get("mirror") if isinstance(apt, dict) else None
+    if not m:
+        return None
+    if isinstance(m, str):
+        m = {"url": m}
+    if not isinstance(m, dict):
+        raise SystemExit("devbox.json: apt.mirror must be an object")
+    url = (m.get("url") or "").strip()
+    if not url:
+        return None
+    if not re.match(r"^https?://[^\s\"'`$\\]+$", url):
+        raise SystemExit("devbox.json: apt.mirror.url must be an http(s) URL without spaces, quotes or $")
+    out = {"url": url}
+    for key in ("suites", "components"):
+        v = m.get(key) or []
+        if isinstance(v, str):
+            v = v.split()
+        if not isinstance(v, list) or not all(isinstance(x, str) and SAFE_WORD.match(x) for x in v):
+            raise SystemExit("devbox.json: apt.mirror.%s must be a list of names" % key)
+        out[key] = v
+    kf = (m.get("keyFile") or "").strip()
+    if kf and (not re.match(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.(gpg|asc)$", kf)
+               or ".." in kf.split("/")):
+        raise SystemExit("devbox.json: apt.mirror.keyFile must be a relative path inside the config "
+                         "folder ending in .gpg or .asc (e.g. apt/mirror-key.asc)")
+    out["keyFile"] = kf
+    return out
+
+
+def apt_mirror_sources(path, codename, signed_by):
+    m = apt_mirror(path)
+    if not m:
+        return ""
+    if not SAFE_WORD.match(codename):
+        raise SystemExit("invalid codename %r" % codename)
+    suites = m["suites"] or [codename, codename + "-updates", codename + "-security"]
+    comps = m["components"] or ["main", "restricted", "universe", "multiverse"]
+    return ("# Managed by `devbox apply-config` from devbox.json apt.mirror. Do not edit: the file is\n"
+            "# rewritten or removed on every apply-config. The stock ubuntu.sources is disabled while\n"
+            "# this file exists (renamed to ubuntu.sources.disabled).\n"
+            "Types: deb\n"
+            "URIs: %s\n"
+            "Suites: %s\n"
+            "Components: %s\n"
+            "Signed-By: %s\n" % (m["url"], " ".join(suites), " ".join(comps), signed_by))
+
+
+def mcp_unmanaged(managed_path, files):
+    managed = set(((load_jsonc(managed_path) or {}).get("mcp") or {}).keys())
+    extra = []
+    for f in files:
+        try:
+            cfg = load_jsonc(f)
+        except (OSError, SystemExit):
+            continue
+        mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
+        if not isinstance(mcp, dict):
+            continue
+        for name, server in mcp.items():
+            # {"enabled": false} alone only switches a server off: harmless.
+            if isinstance(server, dict) and set(server) == {"enabled"} and server["enabled"] is False:
+                continue
+            if name not in managed and name not in extra:
+                extra.append(name)
+    return extra
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -286,6 +412,16 @@ def main(argv):
     elif cmd == "devbox-proxy":
         for line in devbox_proxy(args[0]):
             print(line)
+    elif cmd == "egress-dropin":
+        sys.stdout.write(egress_dropin(args[0]))
+    elif cmd == "apt-mirror-sources":
+        sys.stdout.write(apt_mirror_sources(args[0], args[1], args[2]))
+    elif cmd == "apt-mirror-keyfile":
+        m = apt_mirror(args[0])
+        print(m["keyFile"] if m else "")
+    elif cmd == "mcp-unmanaged":
+        for name in mcp_unmanaged(args[0], args[1:]):
+            print(name)
     elif cmd == "json-field":
         v = load_jsonc(args[0])
         for part in args[1].split("."):

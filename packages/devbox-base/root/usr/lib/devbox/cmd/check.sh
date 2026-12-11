@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2034  # CHECK_JSON_MODE is read by add_check/finish_checks (common.sh)
+# shellcheck disable=SC2034  # CHECK_JSON_MODE, CHECK_COMMAND are read by add_check/finish_checks (common.sh)
 # devbox check [--json]: isolation drift check against the baseline (issue #33).
 
 # section key expected
@@ -129,10 +129,89 @@ run_isolation_checks() {
     else
         add_check "kilo:no-override-env" true "KILO_PERMISSION and KILO_CONFIG_CONTENT unset"
     fi
+
+    # Project configuration (kilo.json[c], .kilo/ of a cloned repository) must be ignored, so that
+    # a repository cannot define MCP servers (commands Kilo starts) or permissions (audit M2).
+    local pc_missing="" f
+    for f in /etc/environment /etc/profile.d/devbox-kilo.sh; do
+        grep -qx 'KILO_DISABLE_PROJECT_CONFIG=1' "$f" 2>/dev/null || pc_missing+="$f "
+    done
+    if [[ ${CALLER_DPC_SET:-} == set && ${CALLER_DPC,,} != 1 && ${CALLER_DPC,,} != true ]]; then
+        add_check "kilo:project-config-disabled" false "project configuration ENABLED: KILO_DISABLE_PROJECT_CONFIG='$CALLER_DPC' in this environment"
+    elif [[ -n $pc_missing ]]; then
+        add_check "kilo:project-config-disabled" false "project configuration ENABLED: KILO_DISABLE_PROJECT_CONFIG=1 missing in $pc_missing"
+    else
+        add_check "kilo:project-config-disabled" true "KILO_DISABLE_PROJECT_CONFIG=1 (repositories cannot add MCP servers or permissions)"
+    fi
+
+    # MCP servers in the user's global Kilo configuration that the managed file does not define.
+    local u extra cfgs=()
+    if [[ $(id -u) -eq 0 ]]; then u=$(default_user); else u=$(id -un); fi
+    if [[ -z $u ]]; then
+        add_check "kilo:mcp-unmanaged" info "no default user: user configuration not checked"
+    elif [[ ! -f $kc ]]; then
+        add_check "kilo:mcp-unmanaged" false "$kc is missing"
+    else
+        local h
+        h=$(user_home "$u")
+        for f in config.json kilo.json kilo.jsonc opencode.json opencode.jsonc; do cfgs+=("$h/.config/kilo/$f"); done
+        [[ -n ${KILO_CONFIG:-} ]] && cfgs+=("$KILO_CONFIG")
+        if [[ $(id -u) -eq 0 ]]; then
+            # Read the user's files with the user's rights (they may be links to anything).
+            extra=$(as_user "$u" "${PYLIB[@]}" mcp-unmanaged "$kc" "${cfgs[@]}" 2>/dev/null | tr '\n' ' ') || true
+        else
+            extra=$("${PYLIB[@]}" mcp-unmanaged "$kc" "${cfgs[@]}" 2>/dev/null | tr '\n' ' ') || true
+        fi
+        if [[ -n ${extra// /} ]]; then
+            add_check "kilo:mcp-unmanaged" false "MCP servers defined outside $KILO_ETC in $h/.config/kilo: ${extra% }"
+        else
+            add_check "kilo:mcp-unmanaged" true "no MCP server outside $KILO_ETC in $h/.config/kilo"
+        fi
+    fi
+
+    run_egress_check
+}
+
+# Optional per-distro egress restriction written by apply-config (audit H3, issue #56).
+run_egress_check() {
+    local dropin=/etc/systemd/system/user-.slice.d/50-devbox-egress.conf n u uid slice deny state
+    if [[ ! -f $dropin ]]; then
+        add_check "network:egress-restriction" info "not configured (devbox.json network.egressAllow unset): egress control relies on the host firewall and proxy"
+        return
+    fi
+    n=$(grep -c '^IPAddressAllow=' "$dropin" || true)
+    if [[ ! -d /run/systemd/system ]]; then
+        add_check "network:egress-restriction" false "configured in $dropin but NOT active: systemd is not running"
+        return
+    fi
+    if [[ $(stat -fc %T /sys/fs/cgroup 2>/dev/null) != cgroup2fs ]]; then
+        add_check "network:egress-restriction" false "configured in $dropin but NOT active: no unified cgroup v2 hierarchy"
+        return
+    fi
+    if [[ $(id -u) -eq 0 ]]; then u=$(default_user); else u=$(id -un); fi
+    uid=$(id -u "${u:-root}" 2>/dev/null || echo 0)
+    slice=user-$uid.slice
+    deny=$(systemctl show -P IPAddressDeny "$slice" 2>/dev/null || true)
+    state=$(systemctl show -P ActiveState "$slice" 2>/dev/null || true)
+    if [[ -z $deny ]]; then
+        add_check "network:egress-restriction" false "configured in $dropin but NOT loaded for $slice (run: systemctl daemon-reload, or restart the distro)"
+    elif [[ $state == active ]]; then
+        add_check "network:egress-restriction" true "active on $slice: deny $deny, $n allowed networks (incl. loopback)"
+    else
+        add_check "network:egress-restriction" true "loaded for $slice ($state, applies to the next session): deny $deny, $n allowed networks (incl. loopback)"
+    fi
+}
+
+# Values of the caller's environment, before selftest sources /etc/profile.d.
+capture_caller_env() {
+    CALLER_DPC_SET=${KILO_DISABLE_PROJECT_CONFIG+set}
+    CALLER_DPC=${KILO_DISABLE_PROJECT_CONFIG-}
 }
 
 main_check() {
     CHECK_JSON_MODE=0
+    CHECK_COMMAND=check
+    capture_caller_env
     while [[ $# -gt 0 ]]; do
         case $1 in
             --json) CHECK_JSON_MODE=1 ;;
