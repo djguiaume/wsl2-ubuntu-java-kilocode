@@ -59,7 +59,7 @@ there is no proxy or when `wslconfig.autoProxy` is enough.
 |-----|---------|---------|
 | `http` | `""` | HTTP proxy URL, for example `http://proxy.example.internal:8080`. |
 | `https` | `""` | HTTPS proxy URL. |
-| `noProxy` | `""` | Comma-separated hosts and domains reached directly. |
+| `noProxy` | `localhost,127.0.0.1,::1` | Comma-separated hosts and domains reached directly. |
 
 ### `wslconfig`
 
