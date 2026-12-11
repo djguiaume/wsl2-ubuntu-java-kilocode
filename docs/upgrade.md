@@ -49,10 +49,11 @@ between two `wsl.exe` processes. The pipe is run by `cmd.exe` because Windows Po
 re-encodes binary data piped between native commands:
 
 ```
-cmd.exe /d /s /c "wsl.exe -d DevBox-1.1.0 -u root -- tar -C /home/jdoe --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - . | wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/jdoe --numeric-owner -xpf -"
+cmd.exe /d /s /c "wsl.exe -d DevBox-1.1.0 -u root -- tar -C /home/jdoe --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - . | wsl.exe -d DevBox-1.2.0 -u jdoe -- tar -C /home/jdoe --no-same-owner -xpf -"
 ```
 
-then `chown -R <user>: /home/<user>` in the new distribution. If the copy fails, the old
+then `chown -R -h <user>: /home/<user>` in the new distribution. The extraction runs as the new
+default user, never as root, so symbolic links in the copied home cannot redirect writes (audit M1). If the copy fails, the old
 distribution is left untouched and the installer reports the error.
 
 After a successful copy the installer offers to unregister the old distribution (`wsl --unregister`,

@@ -858,7 +858,7 @@ Describe 'Migration' {
     }
     It 'builds the byte-safe tar pipeline through cmd.exe' {
         $cmd = Get-DevBoxMigrationCommand -From 'DevBox-1.0.0' -To 'DevBox-1.2.0' -FromUser 'old' -ToUser 'new'
-        $cmd | Should -Be ('wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/old --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - . | wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/new --numeric-owner -xpf -')
+        $cmd | Should -Be ('wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/old --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - . | wsl.exe -d DevBox-1.2.0 -u new -- tar -C /home/new --no-same-owner -xpf -')
     }
     It 'rejects names that could inject commands' {
         { Get-DevBoxMigrationCommand -From 'a&calc' -To 'b' -FromUser 'x' -ToUser 'y' } | Should -Throw
@@ -866,8 +866,8 @@ Describe 'Migration' {
     }
     It 'copies, fixes ownership and keeps the old distro when removal is declined' {
         Invoke-DevBoxMigration -From 'DevBox-1.0.0' -To 'DevBox-1.2.0' | Should -BeTrue
-        Should -Invoke -ModuleName DevBox Invoke-CmdExe -Times 1 -ParameterFilter { $CommandLine -like 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/jdoe *| wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/jdoe --numeric-owner -xpf -' }
-        Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 1 -ParameterFilter { ($ArgumentList -join ' ') -eq '-d DevBox-1.2.0 -u root -- chown -R jdoe: /home/jdoe' }
+        Should -Invoke -ModuleName DevBox Invoke-CmdExe -Times 1 -ParameterFilter { $CommandLine -like 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/jdoe *| wsl.exe -d DevBox-1.2.0 -u jdoe -- tar -C /home/jdoe --no-same-owner -xpf -' }
+        Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 1 -ParameterFilter { ($ArgumentList -join ' ') -eq '-d DevBox-1.2.0 -u root -- chown -R -h jdoe: /home/jdoe' }
         Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 0 -ParameterFilter { $ArgumentList[0] -eq '--unregister' }
     }
     It 'unregisters the old distro after confirmation (-Force)' {

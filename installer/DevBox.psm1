@@ -2335,7 +2335,8 @@ function Get-DevBoxMigrationCommand {
     foreach ($n in @($From, $To)) { if (-not (Test-DevBoxDistroName -Name $n)) { throw "Invalid distribution name '$n'." } }
     foreach ($u in @($FromUser, $ToUser)) { if ($u -notmatch $script:LinuxUserPattern) { throw "Invalid user name '$u'." } }
     $src = 'wsl.exe -d ' + $From + ' -u root -- tar -C /home/' + $FromUser + ' --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - .'
-    $dst = 'wsl.exe -d ' + $To + ' -u root -- tar -C /home/' + $ToUser + ' --numeric-owner -xpf -'
+    # Extract as the target user, never as root: the archive is user-controlled content (audit M1).
+    $dst = 'wsl.exe -d ' + $To + ' -u ' + $ToUser + ' -- tar -C /home/' + $ToUser + ' --no-same-owner -xpf -'
     return ($src + ' | ' + $dst)
 }
 
@@ -2375,7 +2376,7 @@ function Invoke-DevBoxMigration {
         Add-DevBoxResult -Name 'Migrate' -Status Error -Detail ("copy pipeline failed with exit code $code; the old distribution is untouched")
         return $false
     }
-    $r = Invoke-WslExe -ArgumentList @('-d', $To, '-u', 'root', '--', 'chown', '-R', ($toUser + ':'), ('/home/' + $toUser))
+    $r = Invoke-WslExe -ArgumentList @('-d', $To, '-u', 'root', '--', 'chown', '-R', '-h', ($toUser + ':'), ('/home/' + $toUser))
     if ($r.ExitCode -ne 0) {
         Add-DevBoxResult -Name 'Migrate' -Status Warn -Detail ("files copied but chown failed (exit $($r.ExitCode))")
     }

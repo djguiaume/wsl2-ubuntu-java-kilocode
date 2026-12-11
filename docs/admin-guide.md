@@ -407,9 +407,10 @@ What the upgrade migration copies ([upgrade.md](upgrade.md#migration)):
 - **What**: the whole home directory of the old default user (projects, Git configuration, SSH
   keys, `~/.m2/repository`, shell files), except `~/.m2/settings.xml`, `~/.cache` and
   `~/.vscode-server/bin`. Nothing outside the home is copied.
-- **As which user**: `tar` runs as **root** in both distros (`wsl -d <distro> -u root`), keeping
-  permissions and numeric owners. Afterwards root runs `chown -R <user>:` on the new home so that
-  the new default user owns every file.
+- **As which user**: `tar` reads the old home as **root** (so unreadable files are not skipped)
+  and extracts it in the new distro as the **new default user** (`--no-same-owner`), never as
+  root, because the archive is content the user controls (audit finding M1). Root then runs
+  `chown -R -h <user>:` on the new home, which never follows symbolic links.
 - **How**: through a pipe between two `wsl.exe` processes started by `cmd.exe`. No copy is written
   to a Windows drive or to `%TEMP%`.
 - **After**: the old distro, with its full copy of the data, stays until the user agrees to

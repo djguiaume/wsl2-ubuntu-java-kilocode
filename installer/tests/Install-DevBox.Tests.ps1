@@ -252,7 +252,7 @@ Describe 'Invoke-DevBoxInstaller' {
         Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'up') -Force -Confirm:$false | Should -Be 0
         $FakeWsl.Calls | Should -Contain '-d DevBox-1.2.0 -u root -- devbox create-user jdoe'
         @($FakeWsl.Cmd).Count | Should -Be 1
-        $FakeWsl.Cmd[0] | Should -BeLike 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/jdoe *-cpf - . | wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/jdoe --numeric-owner -xpf -'
+        $FakeWsl.Cmd[0] | Should -BeLike 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/jdoe *-cpf - . | wsl.exe -d DevBox-1.2.0 -u jdoe -- tar -C /home/jdoe --no-same-owner -xpf -'
         $FakeWsl.Calls | Should -Contain '--unregister DevBox-1.0.0'
         $FakeWsl.Calls | Should -Not -Contain '--unregister Ubuntu'
         $FakeWsl.Distros.ContainsKey('DevBox-1.2.0') | Should -BeTrue
@@ -302,8 +302,8 @@ Describe 'Invoke-DevBoxInstaller' {
         Initialize-FakeWsl -Distros @{ 'DevBox-1.0.0' = @{ Version = '1.0.0'; User = 'old' }; 'DevBox-1.2.0' = @{ Version = '1.2.0'; User = 'new' } }
         $b = Initialize-TestBundle
         Invoke-DevBoxInstaller -BundleDir $b -Migrate -From 'DevBox-1.0.0' -Force -Confirm:$false | Should -Be 0
-        $FakeWsl.Cmd[0] | Should -BeLike 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/old * | wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/new *'
-        $FakeWsl.Calls | Should -Contain '-d DevBox-1.2.0 -u root -- chown -R new: /home/new'
+        $FakeWsl.Cmd[0] | Should -BeLike 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/old * | wsl.exe -d DevBox-1.2.0 -u new -- tar -C /home/new *'
+        $FakeWsl.Calls | Should -Contain '-d DevBox-1.2.0 -u root -- chown -R -h new: /home/new'
     }
 
     It 'stops before any change when the config is invalid' {
