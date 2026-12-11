@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    if [ -f /etc/environment ]; then
+        tmp=$(mktemp)
+        awk '/^# BEGIN devbox-node/{skip=1} !skip{print} /^# END devbox-node/{skip=0}' /etc/environment > "$tmp"
+        cat "$tmp" > /etc/environment
+        rm -f "$tmp"
+    fi
+fi
+exit 0

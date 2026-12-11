@@ -1,0 +1,7 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: node
+Source: https://nodejs.org/dist/
+
+Files: opt/node/*
+Copyright: Node.js contributors, OpenJS Foundation; npm and bundled modules: their authors
+License: MIT and others (see opt/node/LICENSE and the license files under opt/node/lib/node_modules)

@@ -1,0 +1,13 @@
+Package: devbox-node
+Version: @VERSION@
+Architecture: amd64
+Maintainer: DevBox maintainers <devbox-maintainers@example.invalid>
+Section: devel
+Priority: optional
+Depends: devbox-base, libc6, libstdc++6, ca-certificates
+Description: developer toolbox Node.js @NODE_VERSION@ LTS and npm
+ The official Node.js LTS linux-x64 build with its bundled npm (verified by SHA-256 at
+ build time) in /opt/node with /usr/bin/node, npm and npx. The npm global configuration
+ is /etc/npmrc, written by devbox apply-config from the bundle config/npm/npmrc.
+ Node.js trusts the system CA store (NODE_EXTRA_CA_CERTS in /etc/environment and
+ /etc/profile.d/devbox-node.sh) and npm global installs go to ~/.local.

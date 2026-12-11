@@ -13,6 +13,8 @@ Only the Python standard library is used. Sub-commands:
   json-field FILE PATH           print a field (dot path) of a JSON/JSONC file
   vsix-id FILE                   print publisher.name@version of a VS Code extension package
   zip-topdir FILE                print the single top-level folder of a zip (plugin archives)
+  npmrc-check FILE               validate an npm/npmrc, print it normalised (LF, no BOM) on stdout
+  npmrc-get FILE KEY             print the value of KEY in an npmrc, exit 1 if absent
 """
 import json
 import re
@@ -253,6 +255,67 @@ def devbox_proxy(path):
     return res
 
 
+NPMRC_MAX = 64 * 1024
+_SECRET_KEY = re.compile(r"(_authToken|_auth|_password)$|^password$", re.I)
+_ENV_REF = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
+
+
+def npmrc_lines(path):
+    """Return the lines of an npmrc (BOM and CR stripped); raise ValueError on unreadable input."""
+    with open(path, "rb") as f:
+        data = f.read(NPMRC_MAX + 1)
+    if len(data) > NPMRC_MAX:
+        raise ValueError("npm/npmrc is larger than 64 KiB")
+    if b"\0" in data:
+        raise ValueError("npm/npmrc contains NUL characters")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("npm/npmrc is not UTF-8 text")
+    return [l.rstrip("\r") for l in text.split("\n")]
+
+
+def npmrc_check(path):
+    """Same rules as Test-DevBoxNpmrc (installer). Messages never contain values."""
+    errors = []
+    lines = npmrc_lines(path)
+    for n, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if "=" not in line:
+            errors.append("npm/npmrc line %d: expected key=value" % n)
+            continue
+        key, value = (x.strip() for x in line.split("=", 1))
+        if not key or re.search(r"\s", key):
+            errors.append("npm/npmrc line %d: invalid key" % n)
+            continue
+        lk = key.lower()
+        if lk == "registry" or lk.endswith(":registry"):
+            if not re.match(r"^https://\S+$", value, re.I):
+                errors.append("npm/npmrc line %d: registry must be an https:// URL" % n)
+        elif lk == "cafile":
+            if not value.startswith("/"):
+                errors.append("npm/npmrc line %d: cafile must be an absolute Linux path" % n)
+        elif lk == "strict-ssl":
+            if value.lower() == "false":
+                errors.append("npm/npmrc line %d: strict-ssl=false is not allowed (TLS verification must stay on)" % n)
+        if _SECRET_KEY.search(key) and not _ENV_REF.match(value):
+            errors.append("literal secret in npm/npmrc line %d: use ${ENV_VAR} or npm login" % n)
+    return errors, lines
+
+
+def npmrc_get(path, key):
+    value = None
+    for raw in npmrc_lines(path):
+        line = raw.strip()
+        if line and line[0] not in "#;" and "=" in line:
+            k, v = (x.strip() for x in line.split("=", 1))
+            if k.lower() == key.lower():
+                value = v
+    return value
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -308,6 +371,26 @@ def main(argv):
                   file=sys.stderr)
             return 1
         print(tops.pop())
+    elif cmd == "npmrc-check":
+        try:
+            errors, lines = npmrc_check(args[0])
+        except (ValueError, OSError) as e:
+            errors, lines = [str(e)], []
+        if errors:
+            for e in errors:
+                print(e, file=sys.stderr)
+            return 1
+        while lines and lines[-1] == "":
+            lines.pop()
+        sys.stdout.write("\n".join(lines) + "\n")
+    elif cmd == "npmrc-get":
+        try:
+            v = npmrc_get(args[0], args[1])
+        except (ValueError, OSError):
+            v = None
+        if v is None:
+            return 1
+        print(v)
     else:
         print("devboxlib: unknown command " + cmd, file=sys.stderr)
         return 2
