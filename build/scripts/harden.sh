@@ -23,7 +23,7 @@ log "core dumps disabled, sysctl baseline installed"
 # --- Services: no legacy clients/servers ----------------------------------------------------
 for p in telnet rsh-client rsh-redone-client talk nis ftp tnftp inetutils-telnet ldap-utils \
     openssh-server avahi-daemon cups rpcbind xinetd; do
-    if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed'; then
+    if [[ $(dpkg-query -W -f='${Status}' "$p" 2>/dev/null) == *'ok installed'* ]]; then
         log "removing $p"
         apt-get purge -y -qq "$p" >/dev/null
     fi
@@ -91,11 +91,11 @@ log "account file permissions set, new homes 0750"
 
 # --- Root account: password login locked, no empty passwords -----------------------------
 passwd -l root >/dev/null
-if awk -F: '($2 == "") {print $1}' /etc/shadow | grep -q .; then
+if [[ -n $(awk -F: '($2 == "") {print $1}' /etc/shadow) ]]; then
     echo "harden: accounts with empty passwords: $(awk -F: '($2 == "") {print $1}' /etc/shadow | tr '\n' ' ')" >&2
     exit 1
 fi
-if awk -F: '($3 == 0 && $1 != "root") {print $1}' /etc/passwd | grep -q .; then
+if [[ -n $(awk -F: '($3 == 0 && $1 != "root") {print $1}' /etc/passwd) ]]; then
     echo "harden: UID 0 accounts other than root found" >&2
     exit 1
 fi

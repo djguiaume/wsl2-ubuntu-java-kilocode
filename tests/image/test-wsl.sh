@@ -3,6 +3,7 @@
 # rootfs (issues #29, #33).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=tests/image/lib/assert.sh
 . "$here/lib/assert.sh"
 DOCKER=${DOCKER:-docker}
 wsl=$WSL_FILE

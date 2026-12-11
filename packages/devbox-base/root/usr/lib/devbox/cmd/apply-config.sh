@@ -61,9 +61,10 @@ apply_certs() {
             /SHA256: / && alias ~ /^devbox-/ {fp=$2; gsub(":", "", fp); print alias, toupper(fp); alias=""}' | sort)
         [[ $want == "$have" ]] && continue
         local a
-        for a in $(awk '{print $1}' <<<"$have"); do
+        while read -r a _; do
+            [[ -n $a ]] || continue
             "$keytool" -delete -noprompt -alias "$a" -keystore "$store" -storepass changeit >/dev/null
-        done
+        done <<<"$have"
         for f in "$stage"/certs/*.crt; do
             [[ -e $f ]] || continue
             "$keytool" -importcert -noprompt -trustcacerts -alias "$(basename "${f%.crt}")" -file "$f" \

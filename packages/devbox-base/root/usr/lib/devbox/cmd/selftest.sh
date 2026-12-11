@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034  # CHECK_JSON_MODE is read by add_check/finish_checks (common.sh)
 # devbox selftest [--json]: devbox check + toolchain, Maven mirror, Kilo and LLM endpoint checks.
 # shellcheck source=packages/devbox-base/root/usr/lib/devbox/cmd/check.sh
 . "$DEVBOX_LIB/cmd/check.sh"

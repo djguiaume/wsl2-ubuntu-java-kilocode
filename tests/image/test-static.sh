@@ -3,6 +3,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=${REPO:-$(cd "$here/../.." && pwd)}
+# shellcheck source=tests/image/lib/assert.sh
 . "$here/lib/assert.sh"
 v=$repo/build/versions.env
 
@@ -14,11 +15,11 @@ check "Containerfile FROM ubuntu:26.04 pinned by the same digest" \
 check_eq "only one FROM with a registry image" 1 "$(grep -cE '^FROM [a-z].*@sha256:' "$repo/build/Containerfile")"
 bad=$(grep -vE '^(#.*|[A-Z0-9_]+_(VERSION|URL|SHA256)=[^ "'"'"']+|UBUNTU_CODENAME=[a-z]+|)$' "$v")
 check_eq "every line follows <NAME>_VERSION|_URL|_SHA256=value" "" "$bad"
-for name in $(sed -n 's/^\([A-Z0-9_]*\)_URL=.*/\1/p' "$v"); do
+while read -r name; do
     [[ $name == APT_SNAPSHOT ]] && continue
     check_match "$name has a VERSION" "^${name}_VERSION=.+" "$(grep "^${name}_VERSION=" "$v")"
     check_match "$name has a SHA-256" "^${name}_SHA256=[0-9a-f]{64}$" "$(grep "^${name}_SHA256=" "$v")"
-done
+done < <(sed -n 's/^\([A-Z0-9_]*\)_URL=.*/\1/p' "$v")
 check_match "Maven is 3.9.x" '^MAVEN_VERSION=3\.9\.[0-9]+$' "$(grep ^MAVEN_VERSION= "$v")"
 check_eq "VERSION is semver" 1 "$(grep -cE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' "$repo/VERSION")"
 check_eq "no Gradle in build inputs" "" "$(grep -ril gradle "$repo/build" "$repo/packages" 2>/dev/null | grep -v stage.sh)"

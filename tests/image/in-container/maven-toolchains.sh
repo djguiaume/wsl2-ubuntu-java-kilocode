@@ -5,6 +5,7 @@
 # Mounts: /tests, /config-templates, optional /test-ca.crt. Env: TEST_PROXY (http://host:port),
 # TEST_MIRROR (default https://repo.maven.apache.org/maven2).
 set -uo pipefail
+# shellcheck source=tests/image/lib/assert.sh
 . /tests/lib/assert.sh
 
 mirror=${TEST_MIRROR:-https://repo.maven.apache.org/maven2}
@@ -28,7 +29,7 @@ PY
 section "Maven settings from the template + toolchains samples (#13, #14)"
 check "apply-config with the filled-in Maven template" bash -c "tar -C '$work' -cf - config | devbox apply-config"
 check_eq "mirror from the template is used" "$mirror" "$(python3 -I /usr/lib/devbox/devboxlib.py maven-mirror /etc/maven/settings.xml)"
-cp -r /tests/projects "$work/projects"
+cp -R /tests/projects "$work/projects"
 
 build() { # <project> <jdk running maven>
     (cd "$work/projects/$1" && JAVA_HOME=/usr/lib/jvm/temurin-$2 mvn -B -q -ntp package 2>&1)

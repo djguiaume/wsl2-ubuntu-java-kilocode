@@ -26,7 +26,7 @@ ln -s /etc/maven/toolchains.xml "$st/java/opt/maven/conf/toolchains.xml"
 ln -s /opt/maven/bin/mvn "$st/java/usr/bin/mvn"
 ln -s /opt/maven/bin/mvnDebug "$st/java/usr/bin/mvnDebug"
 # No Gradle anywhere (architecture rule).
-if find "$st" -iname 'gradle*' -print -quit | grep -q .; then
+if [[ -n $(find "$st" -iname 'gradle*' -print -quit) ]]; then
     echo "stage: Gradle found in the staged tree" >&2
     exit 1
 fi

@@ -2,7 +2,9 @@
 # Runs inside toolbox-oci with --network none (no internet), as root.
 # Mounts: /tests (tests/image), /config-templates (config-templates). Env: EXPECT_* from versions.env.
 set -uo pipefail
+# shellcheck source=tests/image/lib/assert.sh
 . /tests/lib/assert.sh
+# shellcheck source=packages/devbox-java/root/etc/profile.d/devbox-java.sh
 . /etc/profile.d/devbox-java.sh
 
 section "release and versions (#40)"
@@ -18,7 +20,7 @@ for v in 8 17 21; do
     case $v in 8) re='version "1\.8\.0_' ;; *) re="version \"$v\." ;; esac
     check_match "temurin-$v java -version" "$re" "$(/usr/lib/jvm/temurin-$v/bin/java -version 2>&1)"
 done
-check_eq "exactly three JDKs under /usr/lib/jvm" "devbox-default temurin-17 temurin-21 temurin-8" "$(ls /usr/lib/jvm | tr '\n' ' ' | sed 's/ $//')"
+check_eq "exactly three JDKs under /usr/lib/jvm" "devbox-default temurin-17 temurin-21 temurin-8" "$(find /usr/lib/jvm -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
 check_match "default java is 21" 'version "21\.' "$(java -version 2>&1)"
 check_match "update-alternatives: java auto -> temurin-21" 'Value: /usr/lib/jvm/temurin-21/bin/java' "$(update-alternatives --query java)"
 check_eq "JAVA_HOME default resolves to temurin-21" /usr/lib/jvm/temurin-21 "$(readlink -f /usr/lib/jvm/devbox-default)"
@@ -99,7 +101,7 @@ check_eq "dev is not in sudo group" "" "$(id -nG dev | tr ' ' '\n' | grep -x sud
 section "apply-config with the templates (#14, #17, #20, #24)"
 work=$(mktemp -d)
 mkdir -p "$work/config/certs"
-cp -r /config-templates/maven /config-templates/kilo "$work/config/"
+cp -R /config-templates/maven /config-templates/kilo "$work/config/"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj "/CN=DevBox Test Root CA" -days 30 \
     -out "$work/config/certs/Test-Root.crt" 2>/dev/null
 printf '{"distroName":"DevBox","proxy":{"http":"http://proxy.example.internal:8080","https":"http://proxy.example.internal:8080","noProxy":"localhost,127.0.0.1,.example.internal"}}\n' > "$work/config/devbox.json"

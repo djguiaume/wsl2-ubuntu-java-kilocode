@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 # Shared helpers of the devbox command (sourced).
+# shellcheck disable=SC2034  # variables used by the sourced cmd/*.sh files
 
 DEVBOX_STATE=/var/lib/devbox
 DEVBOX_SHARE=/usr/share/devbox

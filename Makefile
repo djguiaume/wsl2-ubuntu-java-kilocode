@@ -2,11 +2,16 @@
 #   make oci        toolbox-oci:$(VERSION)
 #   make wsl        dist/toolbox-wsl-$(VERSION).wsl (+ .sha256)
 #   make packages   dist/packages/*.deb
-#   make test       tests/image/ against toolbox-oci:$(VERSION) and the exported rootfs
+#   make test       tests/image/ against toolbox-oci:$(VERSION) and the exported rootfs (reuses dist/)
+#   make bundle     dist/devbox-bundle-$(VERSION).zip (reuses dist/, does not rebuild)
 #   make lint       shellcheck on every shell script
 #   make clean      remove dist/ and the local images of this version
 #
+# CI runs: make packages; make oci; make wsl; make test; make bundle (in that order).
+#
 # Optional variables:
+#   BUILDX_FLAGS=<flags>    appended to every `docker buildx build` (CI: cache, labels, --metadata-file)
+#   GIT_SHA, SOURCE_DATE_EPOCH  taken from the environment when set (default: from git)
 #   BUILD_CA=<pem>          extra CA bundle for a TLS-intercepting proxy (build-time secret only)
 #   BUILD_NETWORK=host      docker build network (needed when the proxy listens on localhost)
 #   APT_BASE_URL=<url>      snapshot mirror (default http://snapshot.ubuntu.com/ubuntu)
@@ -17,7 +22,8 @@ SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 
 VERSION := $(shell cat VERSION)
-GIT_SHA := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+BUILDX_FLAGS ?=
+GIT_SHA ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 BUILD_DATE := $(shell date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)
 BASE_IMAGE := ubuntu:26.04@sha256:$(shell sed -n 's/^BASE_IMAGE_SHA256=//p' build/versions.env)
@@ -36,18 +42,22 @@ BUILD_ARGS := --build-arg VERSION=$(VERSION) --build-arg GIT_SHA=$(GIT_SHA) \
 	$(if $(BUILD_CA),--secret id=build_ca$(comma)src=$(BUILD_CA)) \
 	$(if $(BUILD_NETWORK),--network $(BUILD_NETWORK)) \
 	$(if $(ORG_CONFIG_DIR),--build-context orgconfig=$(ORG_CONFIG_DIR) --build-arg ORG_BUILD=1)
-DOCKER_BUILD := DOCKER_BUILDKIT=1 $(DOCKER) build -f build/Containerfile $(BUILD_ARGS)
+# `docker buildx build` works with the default docker driver and with docker-container (CI);
+# --load puts the image into the local docker store in both cases.
+DOCKER_BUILD = $(DOCKER) buildx build -f build/Containerfile $(BUILD_ARGS)
+BUNDLE_NAME := devbox-bundle-$(VERSION)
+BUNDLE_ZIP := dist/$(BUNDLE_NAME).zip
 
-.PHONY: all oci wsl packages test lint clean
+.PHONY: all oci wsl packages test bundle lint clean
 
-all: oci wsl packages
+all: packages oci wsl test bundle
 
 oci:
-	$(DOCKER_BUILD) --target toolbox-oci -t $(OCI_IMAGE) .
+	$(DOCKER_BUILD) --target toolbox-oci -t $(OCI_IMAGE) --load $(BUILDX_FLAGS) .
 
 packages:
 	rm -rf dist/packages
-	$(DOCKER_BUILD) --target packages --output type=local,dest=dist/.packages-out .
+	$(DOCKER_BUILD) --target packages --output type=local,dest=dist/.packages-out $(BUILDX_FLAGS) .
 	mkdir -p dist/packages
 	mv dist/.packages-out/out/*.deb dist/packages/
 	rm -rf dist/.packages-out
@@ -55,7 +65,7 @@ packages:
 	ls -l dist/packages
 
 wsl:
-	$(DOCKER_BUILD) --target toolbox-wsl -t $(WSL_IMAGE) .
+	$(DOCKER_BUILD) --target toolbox-wsl -t $(WSL_IMAGE) --load $(BUILDX_FLAGS) .
 	mkdir -p dist
 	cid=$$($(DOCKER) create $(WSL_IMAGE)); \
 	trap '$(DOCKER) rm -f $$cid >/dev/null' EXIT; \
@@ -70,8 +80,25 @@ test:
 		SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) TEST_CA=$(BUILD_CA) TEST_PROXY=$(PROXY) \
 		TEST_NETWORK=$(BUILD_NETWORK) tests/image/run.sh
 
+# Offline installation bundle (docs/architecture.md "Bundle"). Uses the .wsl already in dist/.
+bundle:
+	test -f $(WSL_FILE) || { echo "missing $(WSL_FILE): run make wsl first" >&2; exit 1; }
+	rm -rf dist/.bundle $(BUNDLE_ZIP)
+	mkdir -p dist/.bundle/$(BUNDLE_NAME)
+	cp installer/Install-DevBox.ps1 installer/DevBox.psm1 dist/.bundle/$(BUNDLE_NAME)/
+	cp $(WSL_FILE) dist/.bundle/$(BUNDLE_NAME)/
+	cp -R schemas dist/.bundle/$(BUNDLE_NAME)/schemas
+	cp -R config-templates dist/.bundle/$(BUNDLE_NAME)/config
+	cd dist/.bundle/$(BUNDLE_NAME) && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort \
+		| xargs -d '\n' sha256sum > SHA256SUMS
+	find dist/.bundle -exec touch -h -d @$(SOURCE_DATE_EPOCH) {} +
+	cd dist/.bundle && find $(BUNDLE_NAME) -print | LC_ALL=C sort | TZ=UTC zip -X -q -D -@ ../$(BUNDLE_NAME).zip
+	rm -rf dist/.bundle
+	(cd dist && sha256sum $(BUNDLE_NAME).zip > $(BUNDLE_NAME).zip.sha256)
+	ls -l $(BUNDLE_ZIP)
+
 lint:
-	shellcheck -x $$(grep -rlE '^#!/bin/(ba)?sh|shellcheck shell=' build packages tests/image | grep -vE '\.(py|md)$$')
+	ci/shellcheck.sh build packages tests
 
 clean:
 	rm -rf dist
