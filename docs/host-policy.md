@@ -3,7 +3,9 @@
 Recommended Windows host policies for machines that run the DevBox distro in restricted
 enterprise environments. They complement the in-distro isolation baseline
 (`/etc/wsl.conf`, see [architecture.md](architecture.md#isolation-baseline-etcwslconf)) and the
-drift check (`devbox check`, #33).
+drift check (`devbox check`, #33). The [threat model](threat-model.md) explains why these host
+controls are prerequisites in restricted enterprise environments: the in-distro baseline alone
+does not filter the network and cannot be enforced against the Windows user.
 
 Scope and limits:
 

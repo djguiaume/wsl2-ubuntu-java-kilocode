@@ -15,6 +15,11 @@ What is different from a normal WSL distribution (on purpose):
 - Nothing is downloaded at runtime: Maven goes through the internal repository manager, Kilo talks
   only to the internal LLM endpoint.
 
+These settings stop accidental crossings between Linux and Windows and limit what the AI assistant
+and your builds can do. They are not a wall against you: you can still become root in the distro
+with `wsl -u root`, and Windows can still read your files through `\\wsl.localhost`. Do not undo
+them: `devbox check` reports the change to IT. Details: [threat-model.md](threat-model.md).
+
 ## 1. Install
 
 You do **not** need administrator rights. You need:
@@ -54,8 +59,9 @@ The installer then:
    signature),
 3. verifies the image against `SHA256SUMS` (and its Sigstore signature when IT ships `cosign.exe`),
 4. registers the distribution, by default as `DevBox-<version>` under `%LOCALAPPDATA%\DevBox`,
-5. merges a few keys into `%UserProfile%\.wslconfig` (backup written first; warnings for every
-   changed value, since this file is shared by all your WSL distributions),
+5. leaves `%UserProfile%\.wslconfig` untouched, unless IT opted in (`wslconfig.manage: true`):
+   then it merges a few keys, writes a backup first and warns for every changed value, since this
+   file is shared by all your WSL distributions,
 6. creates your Linux user (your Windows user name, lowercased, for example `john-doe`), applies
    the configuration and stores the API key,
 7. runs a self-test and writes `Install-DevBox-<timestamp>.log` next to the script.
@@ -72,7 +78,7 @@ Useful switches:
 | `-UserName <name>` | Choose the Linux user name |
 | `-InstallDir <folder>` | Put the virtual disk elsewhere (must be writable by you) |
 | `-SkipSelfTest` | Do not run the self-test |
-| `-NoWslConfig` | Do not touch `.wslconfig` |
+| `-NoWslConfig` | Never touch `.wslconfig`, even if IT enabled `wslconfig.manage` |
 | `-Uninstall -DistroName <name>` | Remove a distribution (asks first; deletes everything inside it) |
 
 Run `Get-Help .\Install-DevBox.ps1 -Full` for the complete list.
@@ -102,7 +108,8 @@ git config --global user.email "you@example.com"
 ```
 
 Then clone your projects into your home, for example `~/src`. Windows Explorer can still browse
-them through `\\wsl.localhost\DevBox-1.0.0\home\<you>`.
+them through `\\wsl.localhost\DevBox-1.0.0\home\<you>`; any Windows program you run can do the same,
+so do not treat the distro as a place to hide data from Windows.
 
 ## 3. Switching JDKs
 
@@ -190,11 +197,15 @@ What to expect:
 - Kilo asks before running shell commands, editing files or touching files outside the project
   (unless IT allowed some commands, such as `git status`). Web fetch and web search are disabled.
 - The managed configuration in `/etc/kilo/kilo.jsonc` and the rules in `/etc/kilo/rules/` win over
-  your own `~/.config/kilo` and over project `kilo.json` / `.kilo/` files. You can still add
-  settings that IT did not set (for example your own instructions in the project).
+  your own `~/.config/kilo`. You can still add settings that IT did not set there. Project
+  `kilo.json` / `.kilo/` files are ignored (`KILO_DISABLE_PROJECT_CONFIG=1`), so a cloned
+  repository cannot add MCP servers or change permissions.
+- The command rules (which commands Kilo may run without asking) are guardrails for convenience,
+  not a security control. Still read each command before you approve it.
 - Telemetry, sharing and auto-update are off.
-- The API key is in `/etc/kilo/secrets/`, readable only by you. Never paste it into a project or a
-  prompt. To replace it, run `.\Install-DevBox.ps1 -ConfigOnly` on Windows.
+- The API key is in `/etc/kilo/secrets/`, readable only by your Linux user, which means by every
+  program you run, including Kilo and your builds. It is personal: do not share it, never paste
+  it into a project or a prompt. To replace it, run `.\Install-DevBox.ps1 -ConfigOnly` on Windows.
 
 ## 6. Kilo in VS Code (Remote WSL)
 
@@ -239,7 +250,7 @@ Two set-ups; your IT team tells you which one is supported for your team.
 
 Kilo runs inside the distro with the managed configuration. You get no Kilo panel in the editor
 (no inline diffs); reload files after Kilo edits them. Do **not** install the Kilo plugin in the
-Windows IDE: it would run Kilo on Windows, outside the isolated distro.
+Windows IDE: it would run Kilo on Windows, outside the DevBox baseline.
 
 ### B. Remote Development: IDE backend inside WSL
 
