@@ -113,11 +113,21 @@ run_isolation_checks() {
         add_check "kilo:managed-config" false "$kc is missing"
     fi
 
-    if grep -qx 'KILO_TELEMETRY_LEVEL=off' /etc/environment 2>/dev/null &&
-        grep -q 'KILO_TELEMETRY_LEVEL=off' /etc/profile.d/devbox-kilo.sh 2>/dev/null; then
-        add_check "kilo:telemetry-off" true "KILO_TELEMETRY_LEVEL=off in /etc/environment and /etc/profile.d"
+    local kv missing=""
+    for kv in KILO_TELEMETRY_LEVEL=off KILO_DISABLE_MODELS_FETCH=1 KILO_DISABLE_AUTOUPDATE=1; do
+        grep -qx "$kv" /etc/environment 2>/dev/null || missing+="$kv(/etc/environment) "
+        grep -qx "$kv" /etc/profile.d/devbox-kilo.sh 2>/dev/null || missing+="$kv(profile.d) "
+    done
+    if [[ -z $missing ]]; then
+        add_check "kilo:offline-env" true "telemetry, models fetch and autoupdate off in /etc/environment and /etc/profile.d"
     else
-        add_check "kilo:telemetry-off" false "KILO_TELEMETRY_LEVEL=off missing from /etc/environment or /etc/profile.d/devbox-kilo.sh"
+        add_check "kilo:offline-env" false "missing: $missing"
+    fi
+    if [[ -n ${KILO_PERMISSION:-} || -n ${KILO_CONFIG_CONTENT:-} ]] ||
+        grep -qE '^(export +)?KILO_(PERMISSION|CONFIG_CONTENT)=' /etc/environment /etc/profile.d/*.sh 2>/dev/null; then
+        add_check "kilo:no-override-env" false "KILO_PERMISSION or KILO_CONFIG_CONTENT is set (overrides the managed permissions)"
+    else
+        add_check "kilo:no-override-env" true "KILO_PERMISSION and KILO_CONFIG_CONTENT unset"
     fi
 }
 

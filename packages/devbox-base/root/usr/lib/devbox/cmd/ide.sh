@@ -63,6 +63,15 @@ stage_vscode() {
         CHANGED+=("$mset")
     fi
 
+    # Script-less start-up (interop off) does not run a login shell for the server itself:
+    # source the Kilo offline environment explicitly (docs/poc/vscode.md).
+    local envsetup=$home/.vscode-server/server-env-setup
+    if [[ ! -f $envsetup ]] || ! grep -q devbox-kilo.sh "$envsetup"; then
+        printf '# devbox: Kilo offline environment for the VS Code Server\n[ -r /etc/profile.d/devbox-kilo.sh ] && . /etc/profile.d/devbox-kilo.sh\n' >> "$envsetup"
+        chown "$user:$group" "$envsetup"
+        CHANGED+=("$envsetup")
+    fi
+
     local v id installed
     installed=$(as_user "$user" "$dest/bin/code-server" --list-extensions --show-versions 2>/dev/null || true)
     for v in "${vsix[@]}"; do
@@ -116,6 +125,11 @@ stage_jetbrains() {
         mv "$tmp" "$dest"
         chown -R "$user:$group" "$dest"
         CHANGED+=("JetBrains backend $build in $dest")
+        # Let Gateway / the IDE list it as an installed backend (no download).
+        if [[ -x $dest/bin/remote-dev-server.sh ]]; then
+            as_user "$user" "$dest/bin/remote-dev-server.sh" registerBackendLocationForGateway >/dev/null 2>&1 ||
+                warn "registerBackendLocationForGateway failed for $dest: register it from the IDE (Remote Development > WSL)"
+        fi
     fi
 
     local plugdir=$home/.local/share/JetBrains/$datadir z name psha

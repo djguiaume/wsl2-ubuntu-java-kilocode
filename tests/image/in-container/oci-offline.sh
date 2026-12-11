@@ -72,6 +72,8 @@ check_eq "kilo is the packaged binary" /opt/kilo/kilo "$(readlink -f "$(command 
 check_eq "devbox-kilo owns /opt/kilo/kilo" devbox-kilo "$(dpkg -S /opt/kilo/kilo | cut -d: -f1)"
 check "KILO_TELEMETRY_LEVEL=off in /etc/environment" grep -qx 'KILO_TELEMETRY_LEVEL=off' /etc/environment
 check_eq "KILO_TELEMETRY_LEVEL=off in login shells" off "$(env -i bash -lc 'echo $KILO_TELEMETRY_LEVEL')"
+check_eq "KILO_DISABLE_MODELS_FETCH=1 in login shells" 1 "$(env -i bash -lc 'echo $KILO_DISABLE_MODELS_FETCH')"
+check "Kilo offline block in /etc/environment" grep -qx 'KILO_DISABLE_AUTOUPDATE=1' /etc/environment
 check_eq "/etc/kilo/kilo.jsonc root:root 644" "root:root 644" "$(stat -c '%U:%G %a' /etc/kilo/kilo.jsonc)"
 cfg=$(cd /tmp && HOME=/tmp/kh kilo debug config 2>&1)
 check_eq "kilo loads /etc/kilo: share" disabled "$(jq -r .share <<<"$cfg")"
@@ -230,6 +232,7 @@ check_eq "VS Code Server owned by dev" dev "$(stat -c %U /home/dev/.vscode-serve
 check "cli/servers layout link" test -x /home/dev/.vscode-server/cli/servers/Stable-$commit/server/node
 check "Kilo VSIX installed by code-server" test -d /home/dev/.vscode-server/extensions/kilocode.kilo-code-9.9.9
 check_eq "VS Code machine settings: telemetry off" off "$(jq -r '."telemetry.telemetryLevel"' /home/dev/.vscode-server/data/Machine/settings.json)"
+check "server-env-setup sources the Kilo environment" grep -q devbox-kilo.sh /home/dev/.vscode-server/server-env-setup
 check "JetBrains backend staged" test -f /home/dev/.cache/JetBrains/RemoteDev/dist/idea-IU-253.1.2/product-info.json
 check "Kilo JetBrains plugin staged" test -f /home/dev/.local/share/JetBrains/IntelliJIdea2025.3/kilocode/lib/kilocode.jar
 check_eq "JetBrains files owned by dev" dev "$(stat -c %U /home/dev/.local/share/JetBrains/IntelliJIdea2025.3/kilocode/lib/kilocode.jar)"

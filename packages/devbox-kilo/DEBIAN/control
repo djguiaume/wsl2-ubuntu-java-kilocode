@@ -8,4 +8,5 @@ Depends: devbox-base, libc6
 Description: developer toolbox Kilo Code CLI @KILO_VERSION@
  The self-contained Kilo CLI release binary (verified by SHA-256 at build time) in
  /opt/kilo with /usr/bin/kilo, and product telemetry disabled system-wide
- (KILO_TELEMETRY_LEVEL=off in /etc/environment and /etc/profile.d).
+ (KILO_TELEMETRY_LEVEL=off and the KILO_DISABLE_* switches in /etc/environment
+ and /etc/profile.d/devbox-kilo.sh).

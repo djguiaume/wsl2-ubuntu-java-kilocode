@@ -1,6 +1,6 @@
 #!/bin/sh
 set -e
 if [ "$1" = purge ] && [ -f /etc/environment ]; then
-    sed -i '/^KILO_TELEMETRY_LEVEL=off$/d' /etc/environment
+    sed -i '/^# BEGIN devbox-kilo/,/^# END devbox-kilo/d' /etc/environment
 fi
 exit 0

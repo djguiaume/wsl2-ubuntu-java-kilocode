@@ -100,6 +100,10 @@ main_selftest() {
         # shellcheck source=/dev/null
         . /etc/profile.d/devbox-java.sh
     fi
+    if [[ -r /etc/profile.d/devbox-kilo.sh ]]; then
+        # shellcheck source=packages/devbox-kilo/root/etc/profile.d/devbox-kilo.sh
+        . /etc/profile.d/devbox-kilo.sh
+    fi
     export KILO_TELEMETRY_LEVEL=off
     run_isolation_checks
     run_toolchain_checks

@@ -1,10 +1,17 @@
 #!/bin/sh
+# Writes the Kilo offline environment block into /etc/environment (non-login PAM sessions).
 set -e
 if [ "$1" = configure ]; then
     touch /etc/environment
-    if ! grep -qx 'KILO_TELEMETRY_LEVEL=off' /etc/environment; then
-        sed -i '/^KILO_TELEMETRY_LEVEL=/d' /etc/environment
-        echo 'KILO_TELEMETRY_LEVEL=off' >> /etc/environment
-    fi
+    tmp=$(mktemp)
+    awk '/^# BEGIN devbox-kilo/{skip=1} !skip && !/^KILO_TELEMETRY_LEVEL=/{print} /^# END devbox-kilo/{skip=0}' \
+        /etc/environment > "$tmp"
+    {
+        echo '# BEGIN devbox-kilo (Kilo CLI offline settings, managed by the devbox-kilo package)'
+        sed -n 's/^\(KILO_[A-Z_]*=[^ ]*\)$/\1/p' /etc/profile.d/devbox-kilo.sh
+        echo '# END devbox-kilo'
+    } >> "$tmp"
+    cat "$tmp" > /etc/environment
+    rm -f "$tmp"
 fi
 exit 0

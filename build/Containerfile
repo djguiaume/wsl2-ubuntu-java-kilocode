@@ -113,7 +113,9 @@ LABEL org.opencontainers.image.title="toolbox-oci" \
       org.opencontainers.image.base.name="docker.io/library/ubuntu:26.04"
 ENV JAVA_HOME=/usr/lib/jvm/devbox-default \
     MAVEN_HOME=/opt/maven \
-    KILO_TELEMETRY_LEVEL=off
+    KILO_TELEMETRY_LEVEL=off \
+    KILO_DISABLE_MODELS_FETCH=1 \
+    KILO_DISABLE_AUTOUPDATE=1
 WORKDIR /root
 CMD ["/bin/bash", "-l"]
 
