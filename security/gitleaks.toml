@@ -1,0 +1,24 @@
+# gitleaks configuration: repository history (lint workflow) and the extracted
+# install bundle (build workflow). Extends the default rule set.
+title = "devbox secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Placeholders in config templates, schemas, docs and test fixtures"
+regexTarget = "match"
+regexes = [
+  '''(?i)(changeme|change-me|change_me|replace[-_]?me|placeholder|your[-_]?(api[-_]?)?key[-_]?here|<[a-z0-9 _-]+>|\$\{[a-z0-9_]+\})''',
+  '''(?i)example\.(com|org|net|invalid)''',
+]
+
+[[allowlists]]
+description = "Generated and third-party files that cannot hold our secrets"
+paths = [
+  '''(^|/)\.graphify/''',
+  '''(^|/)SHA256SUMS$''',
+  '''\.sha256$''',
+  '''\.sigstore\.json$''',
+  '''\.(spdx|cdx|syft)\.json$''',
+]
