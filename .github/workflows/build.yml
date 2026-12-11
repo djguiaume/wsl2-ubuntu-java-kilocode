@@ -1,5 +1,5 @@
 # Build, test, SBOM, vulnerability gate and Windows smoke test of the toolbox.
-# Also called by release.yml (workflow_call) with release: true.
+# Also called by release.yml (workflow_call) with release: true and no-cache: true.
 # See docs/ci.md.
 name: build
 
@@ -12,6 +12,10 @@ on:
     inputs:
       release:
         description: Also upload the OCI image archive for the release workflow
+        type: boolean
+        default: false
+      no-cache:
+        description: Build without the shared GitHub Actions cache (no import, no export). release.yml sets it.
         type: boolean
         default: false
     outputs:
@@ -37,7 +41,7 @@ env:
 jobs:
   build:
     name: Build, test, SBOM and scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
       contents: read
@@ -74,20 +78,35 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Expose the GitHub Actions cache to buildx (type=gha)
+        if: ${{ !inputs.no-cache }}
         uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
 
+      # Release builds (no-cache: true) neither read nor write the shared type=gha cache that
+      # branch and pull request builds use (audit M6). The buildx builder is created fresh on this
+      # ephemeral runner, so every layer is built from the pinned inputs in this job; the three
+      # make targets still share that job-local cache, so the packages, the OCI image and the .wsl
+      # come from one and the same build of the common stages (a per-target --no-cache would
+      # rebuild them three times and could ship three different builds).
       - name: Prepare build flags
         env:
           VERSION: ${{ steps.version.outputs.version }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          NO_CACHE: ${{ inputs.no-cache && 'true' || 'false' }}
         run: |
           mkdir -p dist/build-inputs
           common="--label org.opencontainers.image.source=${REPO_URL}"
           common="${common} --label org.opencontainers.image.revision=${GITHUB_SHA}"
           common="${common} --label org.opencontainers.image.version=${VERSION}"
-          common="${common} --cache-from type=gha,scope=packages --cache-from type=gha,scope=oci --cache-from type=gha,scope=wsl"
+          if [ "${NO_CACHE}" = true ]; then
+            echo "Shared build cache: disabled (no import, no export)" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            common="${common} --cache-from type=gha,scope=packages --cache-from type=gha,scope=oci --cache-from type=gha,scope=wsl"
+          fi
           for target in packages oci wsl; do
-            flags="${common} --cache-to type=gha,mode=max,scope=${target},ignore-error=true"
+            flags="${common}"
+            if [ "${NO_CACHE}" != true ]; then
+              flags="${flags} --cache-to type=gha,mode=max,scope=${target},ignore-error=true"
+            fi
             flags="${flags} --metadata-file ${GITHUB_WORKSPACE}/dist/build-inputs/buildx-${target}.json"
             echo "BUILDX_FLAGS_${target^^}=${flags}" >> "${GITHUB_ENV}"
           done
@@ -223,7 +242,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.build.result != 'skipped'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -272,7 +291,7 @@ jobs:
   smoke-windows:
     name: Windows smoke test (WSL1 import)
     needs: build
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 45
     permissions:
       contents: read
@@ -307,7 +326,7 @@ jobs:
 
   installer-tests:
     name: Installer Pester tests (${{ matrix.shell }})
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 20
     permissions:
       contents: read

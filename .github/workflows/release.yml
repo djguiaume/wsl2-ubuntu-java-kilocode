@@ -19,7 +19,7 @@ concurrency:
 jobs:
   check-version:
     name: Check tag against VERSION and main
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -78,6 +78,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       release: true
+      no-cache: true   # audit M6: no shared GitHub Actions cache in release builds
     # Maximum permissions the reusable workflow's jobs may use.
     permissions:
       contents: read
@@ -87,7 +88,7 @@ jobs:
   publish:
     name: Sign and publish
     needs: [check-version, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Protected environment: a required reviewer approves before anything is signed or published;
     # deployments are allowed only from tags matching v* (docs/release-process.md).
@@ -99,6 +100,7 @@ jobs:
       packages: write       # push to ghcr.io
       id-token: write       # Sigstore keyless signing and attestations
       attestations: write   # actions/attest-build-provenance, SBOM attestations (actions/attest)
+      actions: read         # read the latest reproducibility.yml run for the release notes
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
     steps:
@@ -272,6 +274,27 @@ jobs:
             --bundle release/SHA256SUMS.sigstore.json \
             --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      # Audit M6, best effort: the release build itself is not rebuilt twice; the notes link the
+      # latest completed run of reproducibility.yml and say whether it ran on the same commit.
+      - name: Latest reproducibility check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          line="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow reproducibility.yml \
+                    --status completed --limit 1 --json conclusion,url,headSha,createdAt \
+                    --jq '.[0] // empty | [.conclusion, .url, .headSha, .createdAt] | @tsv' 2>/dev/null || true)"
+          if [ -n "${line}" ]; then
+            IFS=$'\t' read -r conclusion url sha created <<<"${line}"
+            {
+              echo "REPRO_CONCLUSION=${conclusion}"
+              echo "REPRO_URL=${url}"
+              echo "REPRO_SHA=${sha}"
+              echo "REPRO_DATE=${created}"
+            } >> "${GITHUB_ENV}"
+          else
+            echo "::warning::No completed reproducibility.yml run found"
+          fi
 
       - name: Release notes
         env:

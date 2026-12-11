@@ -4,6 +4,8 @@
 # Usage: ci/release-notes.sh <version> <release-dir> <image-ref>
 #   release-dir: folder with the release assets (SHA256SUMS, scan-summary.md)
 #   image-ref:   ghcr.io/<owner>/toolbox-oci@sha256:... (signed digest)
+# Optional environment: REPRO_CONCLUSION, REPRO_URL, REPRO_SHA, REPRO_DATE (latest run of
+# reproducibility.yml), GITHUB_SHA (commit of the release).
 set -euo pipefail
 
 version="${1:?usage: $0 <version> <release-dir> <image-ref>}"
@@ -76,6 +78,28 @@ if [ -f "${dir}/scan-summary-${version}.md" ]; then
 else
   echo "_Scan summary not available._"
 fi
+
+echo
+echo "## Build reproducibility"
+echo
+# Set by release.yml from the latest completed run of reproducibility.yml (best effort).
+if [ -n "${REPRO_URL:-}" ]; then
+  case "${REPRO_CONCLUSION:-}" in
+    success) result="reproducible (two builds without cache gave the same .wsl SHA-256)" ;;
+    failure) result="**not reproducible** (the two builds differ; see the run for the differences)" ;;
+    *) result="inconclusive (${REPRO_CONCLUSION:-unknown})" ;;
+  esac
+  if [ "${REPRO_SHA:-}" = "${GITHUB_SHA:-}" ]; then
+    scope="on the commit of this release"
+  else
+    scope="on commit \`${REPRO_SHA:0:12}\`, not the commit of this release"
+  fi
+  echo "Latest reproducibility check (${REPRO_DATE:-unknown date}, ${scope}): ${result}."
+  echo "Run: ${REPRO_URL}"
+else
+  echo "No reproducibility check has run yet (workflow \`reproducibility.yml\`)."
+fi
+echo "Release builds use no shared build cache."
 
 echo
 echo "## SHA-256"

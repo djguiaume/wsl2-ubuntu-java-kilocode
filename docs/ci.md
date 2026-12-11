@@ -10,10 +10,11 @@ runs where, and which artifacts it produces. Signing and verification are descri
 
 | Workflow | Trigger | Runs on | Purpose |
 |----------|---------|---------|---------|
-| `build.yml` | push (all branches), pull request, manual, `workflow_call` from `release.yml` | ubuntu-latest, windows-latest | Build, test, SBOM, vulnerability gate, bundle secret scan, Windows smoke test, installer Pester tests |
-| `lint.yml` | push (all branches), pull request, manual | ubuntu-latest | actionlint, shellcheck, PSScriptAnalyzer, gitleaks, allowlist check |
-| `release.yml` | tag `vX.Y.Z` | ubuntu-latest (+ `build.yml`) | Tag/VERSION check, build, sign, provenance, push to ghcr.io, GitHub release |
-| `rescan.yml` | weekly (Monday 05:23 UTC), manual | ubuntu-latest | Rescan the latest release with a fresh vulnerability database, open/update a `security` issue |
+| `build.yml` | push (all branches), pull request, manual, `workflow_call` from `release.yml` | ubuntu-24.04, windows-2022 | Build, test, SBOM, vulnerability gate, bundle secret scan, Windows smoke test, installer Pester tests |
+| `lint.yml` | push (all branches), pull request, manual | ubuntu-24.04 | actionlint, shellcheck, PSScriptAnalyzer, gitleaks, allowlist check |
+| `release.yml` | tag `vX.Y.Z` | ubuntu-24.04 (+ `build.yml`) | Tag/VERSION/main check, build without cache, approval, sign, provenance and SBOM attestations, push to ghcr.io, GitHub release |
+| `rescan.yml` | weekly (Monday 05:23 UTC), manual | ubuntu-24.04 | Rescan the latest release with a fresh vulnerability database, open/update a `security` issue |
+| `reproducibility.yml` | weekly (Sunday 03:41 UTC), manual | ubuntu-24.04 | Build the `.wsl` twice without cache on two runners and compare the SHA-256 |
 
 Common rules:
 
@@ -22,7 +23,14 @@ Common rules:
   `git ls-remote --tags https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'`.
 - CLI tools (Trivy, Syft, Grype, gitleaks, shellcheck, actionlint) are not installed through
   actions: `ci/install-tools.sh` downloads the versions pinned in `ci/tools.env` and checks their
-  SHA-256 before use. PowerShell modules (Pester, PSScriptAnalyzer) are installed by exact version.
+  SHA-256 before use. PowerShell modules (Pester, PSScriptAnalyzer) are downloaded from the
+  PowerShell Gallery by exact version and checked against the SHA-256 of their `.nupkg`
+  (`ci/Install-PinnedModule.ps1`, values in `ci/tools.env`); modules preinstalled on the runner
+  are never used.
+- Runners are pinned to an image version (`ubuntu-24.04`, `windows-2022`), not `*-latest`, so that
+  a runner image change is a reviewed pull request. GitHub still updates the software inside an
+  image version weekly; the build does not depend on it beyond Docker/buildx (recorded in
+  `build-inputs/tools.txt`).
 - `permissions: {}` at workflow level; each job asks only for what it needs.
 - Checkouts use `persist-credentials: false`.
 - Concurrency: a newer push to the same branch or PR cancels the running `build`/`lint`
@@ -30,13 +38,17 @@ Common rules:
 
 ## build.yml
 
-### Job `build` (ubuntu-latest, `contents: read`)
+### Job `build` (ubuntu-24.04, `contents: read`)
 
 1. Reads `VERSION` (must be semver) and sets `SOURCE_DATE_EPOCH` to the commit time.
 2. Frees disk space (`ci/free-disk.sh`: removes preinstalled SDKs, the image needs several GB).
 3. Checks the allowlists (`ci/allowlist.py check`), installs the pinned scanners.
 4. Sets up Docker Buildx (docker-container driver) and exposes the Actions cache to it, so
-   the `make` targets can use `type=gha` cache.
+   the `make` targets can use `type=gha` cache. With the input `no-cache: true` (set by
+   `release.yml`) the cache is neither exposed, read nor written: release builds start from a
+   fresh builder on a fresh runner and share nothing with branch or pull request builds (#63).
+   The three `make` targets of the job still reuse each other's layers, so the packages, the
+   image and the `.wsl` come from a single build.
 5. Runs `make packages`, `make oci`, `make wsl`, `make test`, `make bundle`, each with
    `BUILDX_FLAGS` (cache import/export per target, OCI labels, `--metadata-file`).
 6. Records the build inputs (`ci/record-build-inputs.sh`).
@@ -122,7 +134,7 @@ requests from forks (no write token).
 `security/gitleaks.toml` on everything (config templates, schemas, scripts). Files over 50 MB
 (the `.wsl`) are skipped. A finding fails the build.
 
-### Job `smoke-windows` (windows-latest, #9)
+### Job `smoke-windows` (windows-2022, #9)
 
 GitHub-hosted Windows runners have **no nested virtualization**: WSL2 (a Hyper-V VM) cannot
 start there. The job uses WSL1 instead:
@@ -142,11 +154,11 @@ of `/etc/wsl.conf` as enforced by WSL2, the first-run (OOBE) script of
 The job does not use `continue-on-error`. If a future runner image cannot run WSL1 at all, the
 fallback is to mark this job `continue-on-error: true` and say so in this section.
 
-### Job `installer-tests` (windows-latest)
+### Job `installer-tests` (windows-2022)
 
 Runs the installer Pester 5 tests (`installer/tests/`) with `ci/run-pester.ps1` under both
 Windows PowerShell 5.1 (`powershell`) and PowerShell 7 (`pwsh`). Pester is installed at the
-version pinned in `ci/tools.env`. NUnit XML results are uploaded as `pester-<shell>`.
+version and `.nupkg` SHA-256 pinned in `ci/tools.env` (`ci/Install-PinnedModule.ps1`). NUnit XML results are uploaded as `pester-<shell>`.
 
 ## lint.yml (#36)
 
@@ -178,10 +190,12 @@ environment, who may tag) are in [release-process.md](release-process.md). Steps
    must be an ancestor of `origin/main` (main is fetched explicitly; checkout keeps
    `persist-credentials: false`), otherwise the release stops before any build. Versions `0.x`
    and versions with a `-suffix` are flagged as pre-releases.
-2. `build`: calls `build.yml` with `release: true` (same jobs and gates as every build, plus the
+2. `build`: calls `build.yml` with `release: true` and `no-cache: true` (same jobs and gates as
+   every build, without the shared build cache, plus the
    `oci-image` artifact). The release is published only if every build job passed, including the
    vulnerability gate, the Windows smoke test and the Pester tests.
-3. `publish` (`contents: write`, `packages: write`, `id-token: write`, `attestations: write`),
+3. `publish` (`contents: write`, `packages: write`, `id-token: write`, `attestations: write`,
+   `actions: read` for the reproducibility link),
    in the protected environment `release`: the job waits until a required reviewer approves it,
    and the environment only accepts deployments from `v*` tags. Then:
    - `cosign sign-blob --bundle` of the `.wsl` (keyless, GitHub OIDC);
@@ -231,6 +245,22 @@ Weekly and on demand (`tag` input, default: the newest release, pre-releases inc
    issue once a patch release is out.
 
 Permissions: `contents: read`, `packages: read`, `issues: write`.
+
+## reproducibility.yml (#63)
+
+Weekly and on demand. Audit M6 asked for proof that the build is reproducible:
+
+1. Two jobs (`a` and `b`) on separate `ubuntu-24.04` runners check out the same commit, set
+   `SOURCE_DATE_EPOCH` (commit time) and `GIT_SHA` exactly as `build.yml` does, and run
+   `make wsl BUILDX_FLAGS=--no-cache` with a fresh buildx builder: no layer comes from any cache.
+2. Each uploads the `.wsl` SHA-256 and a sorted `tar -tv` listing of the image.
+3. `compare` writes both hashes to the job summary and fails when they differ, with the diff of
+   the listings to locate the difference.
+
+The release notes link the latest completed run and say whether it ran on the release commit
+(best effort: the release itself is built once). Known sources of non-reproducibility to watch:
+the `ca-certificates` bootstrap from the live Ubuntu archive in the `base` stage, and any upstream
+download that is not pinned by hash.
 
 ## Expectations on the Makefile
 
