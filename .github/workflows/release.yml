@@ -1,7 +1,8 @@
-# Release: a semver tag vX.Y.Z equal to VERSION builds everything through
-# build.yml, signs it (cosign keyless), attests build provenance, pushes the
+# Release: a semver tag vX.Y.Z equal to VERSION, on a commit of main, builds
+# everything through build.yml, then - after approval in the protected `release`
+# environment - signs it (cosign keyless), attests build provenance, pushes the
 # OCI image to ghcr.io and publishes the GitHub release. See docs/ci.md and
-# docs/signing.md.
+# docs/signing.md and docs/release-process.md.
 name: release
 
 on:
@@ -16,7 +17,7 @@ concurrency:
 
 jobs:
   check-version:
-    name: Check tag against VERSION
+    name: Check tag against VERSION and main
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -25,10 +26,11 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
-      - name: Checkout
+      - name: Checkout (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Tag must equal v$(cat VERSION)
         id: check
@@ -50,6 +52,24 @@ jobs:
             echo "prerelease=false" >> "${GITHUB_OUTPUT}"
           fi
 
+      # Audit H1: release only reviewed code. main is fetched explicitly (credentials are not
+      # persisted by checkout, so the read-only token is passed for this one command).
+      - name: Tagged commit must be on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(git rev-parse 'HEAD^{commit}')"
+          auth="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          main="$(git rev-parse refs/remotes/origin/main)"
+          if ! git merge-base --is-ancestor "${commit}" "${main}"; then
+            echo "::error::Tag ${GITHUB_REF_NAME} points to ${commit}, which is not an ancestor of origin/main (${main}). Merge the change into main through a pull request and tag a commit of main."
+            exit 1
+          fi
+          echo "Tagged commit ${commit} is on main (origin/main at ${main})." >> "${GITHUB_STEP_SUMMARY}"
+
   build:
     name: Build
     needs: check-version
@@ -67,6 +87,11 @@ jobs:
     needs: [check-version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Protected environment: a required reviewer approves before anything is signed or published;
+    # deployments are allowed only from tags matching v* (docs/release-process.md).
+    environment:
+      name: release
+      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
     permissions:
       contents: write       # create the release
       packages: write       # push to ghcr.io
