@@ -10,6 +10,8 @@ Only the Python standard library is used. Sub-commands:
   xml-check FILE                 exit 0 if FILE is well-formed XML
   maven-mirror FILE              print the first <mirror><url> of a Maven settings.xml
   devbox-proxy FILE              print http/https/no proxy lines (KEY=value) from devbox.json
+  mcp-unmanaged MANAGED FILE...  print the MCP server names defined in the user config FILEs
+                                 that the managed config does not define (one per line)
   json-field FILE PATH           print a field (dot path) of a JSON/JSONC file
   vsix-id FILE                   print publisher.name@version of a VS Code extension package
   zip-topdir FILE                print the single top-level folder of a zip (plugin archives)
@@ -253,6 +255,26 @@ def devbox_proxy(path):
     return res
 
 
+def mcp_unmanaged(managed_path, files):
+    managed = set(((load_jsonc(managed_path) or {}).get("mcp") or {}).keys())
+    extra = []
+    for f in files:
+        try:
+            cfg = load_jsonc(f)
+        except (OSError, SystemExit):
+            continue
+        mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
+        if not isinstance(mcp, dict):
+            continue
+        for name, server in mcp.items():
+            # {"enabled": false} alone only switches a server off: harmless.
+            if isinstance(server, dict) and set(server) == {"enabled"} and server["enabled"] is False:
+                continue
+            if name not in managed and name not in extra:
+                extra.append(name)
+    return extra
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -286,6 +308,9 @@ def main(argv):
     elif cmd == "devbox-proxy":
         for line in devbox_proxy(args[0]):
             print(line)
+    elif cmd == "mcp-unmanaged":
+        for name in mcp_unmanaged(args[0], args[1:]):
+            print(name)
     elif cmd == "json-field":
         v = load_jsonc(args[0])
         for part in args[1].split("."):

@@ -23,6 +23,12 @@ example a user (or root inside the distro) re-enabling Windows drive mounts or i
 | `kilo:managed-config` | `/etc/kilo/kilo.jsonc` root-owned, not writable by others, valid, `autoupdate=false`, `share=disabled` |
 | `kilo:offline-env` | `KILO_TELEMETRY_LEVEL=off`, `KILO_DISABLE_MODELS_FETCH=1`, `KILO_DISABLE_AUTOUPDATE=1` in `/etc/environment` and `/etc/profile.d/devbox-kilo.sh` |
 | `kilo:no-override-env` | neither `KILO_PERMISSION` nor `KILO_CONFIG_CONTENT` set (environment, `/etc/environment`, `/etc/profile.d`) |
+| `kilo:project-config-disabled` | `KILO_DISABLE_PROJECT_CONFIG=1` in `/etc/environment` and `/etc/profile.d/devbox-kilo.sh`, and not overridden with another value in the caller's environment: a cloned repository cannot define MCP servers or permissions (audit M2) |
+| `kilo:mcp-unmanaged` | no MCP server in the user's global Kilo configuration (`~/.config/kilo/{config,kilo,opencode}.json[c]`, `KILO_CONFIG`) that `/etc/kilo/kilo.jsonc` does not define (entries that only set `"enabled": false` are ignored). As root: the default user's files, read with that user's rights |
+
+`devbox selftest` adds `kilo:mcp-managed-only` (effective configuration from `kilo debug config`)
+and `kilo:project-config-ignored` (a `kilo.json` with a probe MCP server in a temporary working
+directory must not be loaded).
 
 Exit code: 0 when every check passes, 1 otherwise (2 for a usage error).
 

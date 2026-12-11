@@ -115,7 +115,8 @@ ENV JAVA_HOME=/usr/lib/jvm/devbox-default \
     MAVEN_HOME=/opt/maven \
     KILO_TELEMETRY_LEVEL=off \
     KILO_DISABLE_MODELS_FETCH=1 \
-    KILO_DISABLE_AUTOUPDATE=1
+    KILO_DISABLE_AUTOUPDATE=1 \
+    KILO_DISABLE_PROJECT_CONFIG=1
 WORKDIR /root
 CMD ["/bin/bash", "-l"]
 

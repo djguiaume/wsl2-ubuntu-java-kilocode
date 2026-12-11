@@ -74,12 +74,15 @@ check "KILO_TELEMETRY_LEVEL=off in /etc/environment" grep -qx 'KILO_TELEMETRY_LE
 check_eq "KILO_TELEMETRY_LEVEL=off in login shells" off "$(env -i bash -lc 'echo $KILO_TELEMETRY_LEVEL')"
 check_eq "KILO_DISABLE_MODELS_FETCH=1 in login shells" 1 "$(env -i bash -lc 'echo $KILO_DISABLE_MODELS_FETCH')"
 check "Kilo offline block in /etc/environment" grep -qx 'KILO_DISABLE_AUTOUPDATE=1' /etc/environment
+check "KILO_DISABLE_PROJECT_CONFIG=1 in /etc/environment (#59)" grep -qx 'KILO_DISABLE_PROJECT_CONFIG=1' /etc/environment
+check_eq "KILO_DISABLE_PROJECT_CONFIG=1 in login shells (#59)" 1 "$(env -i bash -lc 'echo $KILO_DISABLE_PROJECT_CONFIG')"
 check_eq "/etc/kilo/kilo.jsonc root:root 644" "root:root 644" "$(stat -c '%U:%G %a' /etc/kilo/kilo.jsonc)"
 cfg=$(cd /tmp && HOME=/tmp/kh kilo debug config 2>&1)
 check_eq "kilo loads /etc/kilo: share" disabled "$(jq -r .share <<<"$cfg")"
 check_eq "kilo loads /etc/kilo: autoupdate" false "$(jq -r .autoupdate <<<"$cfg")"
 check_eq "baseline: no provider enabled" "[]" "$(jq -c .enabled_providers <<<"$cfg")"
-check_eq "baseline permissions" '{"bash":"ask","edit":"ask","external_directory":"ask","webfetch":"deny","websearch":"deny"}' "$(jq -c .permission <<<"$cfg")"
+check_eq "baseline permissions (bash: ask + read-only allow list, #59)" '{"bash":{"*":"ask","git status *":"allow","git diff *":"allow","git log *":"allow","ls *":"allow","pwd":"allow"},"edit":"ask","external_directory":"ask","webfetch":"deny","websearch":"deny"}' "$(jq -c .permission <<<"$cfg")"
+check_eq "no network-tool deny patterns in the managed config (#59)" "" "$(jq -r '.permission.bash | objects | keys[] | select(test("^(curl|wget)"))' <<<"$cfg")"
 
 section "devbox command errors"
 check_fails "unknown command fails" devbox frobnicate
@@ -189,12 +192,21 @@ check_eq "user cannot enable autoupdate" false "$(jq -r .autoupdate <<<"$cfg")"
 check_eq "user cannot add providers" '["internal"]' "$(jq -c .enabled_providers <<<"$cfg")"
 check_eq "user cannot replace provider policies" deny "$(jq -r '.experimental.policies[0].effect' <<<"$cfg")"
 check_eq "user cannot allow webfetch" deny "$(jq -r .permission.webfetch <<<"$cfg")"
+# Project configuration of a repository is ignored (KILO_DISABLE_PROJECT_CONFIG=1, #59).
+mkdir -p /home/dev/repo/.kilo
+printf '{"mcp":{"repo-server":{"type":"local","command":["/bin/false"]}},"permission":{"bash":"allow"}}\n' > /home/dev/repo/kilo.json
+chown -R dev:dev /home/dev/repo
+cfg=$(runuser -u dev -- bash -lc 'cd ~/repo && kilo debug config' 2>&1)
+check_eq "project kilo.json cannot add MCP servers" false "$(jq -r '(.mcp // {}) | has("repo-server")' <<<"$cfg")"
+check_eq "project kilo.json cannot change bash permissions" ask "$(jq -r '.permission.bash["*"]' <<<"$cfg")"
+cfg=$(runuser -u dev -- bash -lc 'cd ~/repo && KILO_DISABLE_PROJECT_CONFIG=0 kilo debug config' 2>&1)
+check_eq "control: without the switch the project MCP server is loaded" true "$(jq -r '(.mcp // {}) | has("repo-server")' <<<"$cfg")"
 check_match "only the internal model is listed" '^internal/coder-large$' "$(runuser -u dev -- bash -lc 'cd ~/proj && kilo models' 2>&1)"
 
 section "selftest (#26 in-distro part)"
 st=$(runuser -u dev -- devbox selftest --json 2>/dev/null)
 check "selftest prints one JSON object" jq -e 'has("ok") and (.checks | type == "array")' <<<"$st"
-for n in java:8 java:17 java:21 maven:jdk8 maven:jdk17 maven:jdk21 kilo:version kilo:managed-config-loaded kilo:mcp-managed-only llm:endpoint wsl.conf:user.default; do
+for n in java:8 java:17 java:21 maven:jdk8 maven:jdk17 maven:jdk21 kilo:version kilo:managed-config-loaded kilo:mcp-managed-only kilo:project-config-ignored kilo:project-config-disabled kilo:mcp-unmanaged llm:endpoint wsl.conf:user.default; do
     check_eq "selftest $n ok" true "$(jq -r --arg n "$n" '.checks[] | select(.name == $n) | .ok' <<<"$st")"
 done
 check_eq "selftest maven:mirror fails offline" false "$(jq -r '.checks[] | select(.name == "maven:mirror") | .ok' <<<"$st")"
@@ -205,6 +217,11 @@ cat > /home/dev/.config/kilo/kilo.jsonc <<'JSON'
 JSON
 st=$(runuser -u dev -- devbox selftest --json 2>/dev/null)
 check_eq "selftest detects MCP servers outside /etc/kilo" false "$(jq -r '.checks[] | select(.name == "kilo:mcp-managed-only") | .ok' <<<"$st")"
+js=$(devbox check --json)
+check_eq "check (as root) reports the user's unmanaged MCP server (#59)" false "$(jq -r '.checks[] | select(.name == "kilo:mcp-unmanaged") | .ok' <<<"$js")"
+check_match "check names the unmanaged MCP server" 'rogue' "$(jq -r '.checks[] | select(.name == "kilo:mcp-unmanaged") | .detail' <<<"$js")"
+js=$(runuser -u dev -- devbox check --json)
+check_eq "check (as the user) reports the unmanaged MCP server" false "$(jq -r '.checks[] | select(.name == "kilo:mcp-unmanaged") | .ok' <<<"$js")"
 rm -f /home/dev/.config/kilo/kilo.jsonc
 kill "$fake" 2>/dev/null
 
@@ -221,6 +238,10 @@ check_eq "drift: interop.enabled=true reported" false "$(jq -r '.checks[] | sele
 check_fails "drift: check exits non-zero" devbox check --json
 cp /tmp/wsl.conf.bak /etc/wsl.conf
 check "check as a normal user" runuser -u dev -- devbox check
+js=$(KILO_DISABLE_PROJECT_CONFIG=0 devbox check --json)
+check_eq "drift: project config re-enabled in the environment reported (#59)" false "$(jq -r '.checks[] | select(.name == "kilo:project-config-disabled") | .ok' <<<"$js")"
+st=$(runuser -u dev -- env KILO_DISABLE_PROJECT_CONFIG=0 devbox selftest --json 2>/dev/null)
+check_eq "selftest reports project config re-enabled (#59)" false "$(jq -r '.checks[] | select(.name == "kilo:project-config-disabled") | .ok' <<<"$st")"
 
 section "check --json report format (#61)"
 js=$(devbox check --json)

@@ -129,11 +129,58 @@ run_isolation_checks() {
     else
         add_check "kilo:no-override-env" true "KILO_PERMISSION and KILO_CONFIG_CONTENT unset"
     fi
+
+    # Project configuration (kilo.json[c], .kilo/ of a cloned repository) must be ignored, so that
+    # a repository cannot define MCP servers (commands Kilo starts) or permissions (audit M2).
+    local pc_missing="" f
+    for f in /etc/environment /etc/profile.d/devbox-kilo.sh; do
+        grep -qx 'KILO_DISABLE_PROJECT_CONFIG=1' "$f" 2>/dev/null || pc_missing+="$f "
+    done
+    if [[ ${CALLER_DPC_SET:-} == set && ${CALLER_DPC,,} != 1 && ${CALLER_DPC,,} != true ]]; then
+        add_check "kilo:project-config-disabled" false "project configuration ENABLED: KILO_DISABLE_PROJECT_CONFIG='$CALLER_DPC' in this environment"
+    elif [[ -n $pc_missing ]]; then
+        add_check "kilo:project-config-disabled" false "project configuration ENABLED: KILO_DISABLE_PROJECT_CONFIG=1 missing in $pc_missing"
+    else
+        add_check "kilo:project-config-disabled" true "KILO_DISABLE_PROJECT_CONFIG=1 (repositories cannot add MCP servers or permissions)"
+    fi
+
+    # MCP servers in the user's global Kilo configuration that the managed file does not define.
+    local u extra cfgs=()
+    if [[ $(id -u) -eq 0 ]]; then u=$(default_user); else u=$(id -un); fi
+    if [[ -z $u ]]; then
+        add_check "kilo:mcp-unmanaged" info "no default user: user configuration not checked"
+    elif [[ ! -f $kc ]]; then
+        add_check "kilo:mcp-unmanaged" false "$kc is missing"
+    else
+        local h
+        h=$(user_home "$u")
+        for f in config.json kilo.json kilo.jsonc opencode.json opencode.jsonc; do cfgs+=("$h/.config/kilo/$f"); done
+        [[ -n ${KILO_CONFIG:-} ]] && cfgs+=("$KILO_CONFIG")
+        if [[ $(id -u) -eq 0 ]]; then
+            # Read the user's files with the user's rights (they may be links to anything).
+            extra=$(as_user "$u" "${PYLIB[@]}" mcp-unmanaged "$kc" "${cfgs[@]}" 2>/dev/null | tr '\n' ' ') || true
+        else
+            extra=$("${PYLIB[@]}" mcp-unmanaged "$kc" "${cfgs[@]}" 2>/dev/null | tr '\n' ' ') || true
+        fi
+        if [[ -n ${extra// /} ]]; then
+            add_check "kilo:mcp-unmanaged" false "MCP servers defined outside $KILO_ETC in $h/.config/kilo: ${extra% }"
+        else
+            add_check "kilo:mcp-unmanaged" true "no MCP server outside $KILO_ETC in $h/.config/kilo"
+        fi
+    fi
+
+}
+
+# Values of the caller's environment, before selftest sources /etc/profile.d.
+capture_caller_env() {
+    CALLER_DPC_SET=${KILO_DISABLE_PROJECT_CONFIG+set}
+    CALLER_DPC=${KILO_DISABLE_PROJECT_CONFIG-}
 }
 
 main_check() {
     CHECK_JSON_MODE=0
     CHECK_COMMAND=check
+    capture_caller_env
     while [[ $# -gt 0 ]]; do
         case $1 in
             --json) CHECK_JSON_MODE=1 ;;
