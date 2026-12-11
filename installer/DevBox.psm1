@@ -1488,7 +1488,12 @@ function Test-DevBoxSeal {
             $problems.Add($rel + ': listed in the seal but missing')
             continue
         }
-        if ((Get-DevBoxFileSha256 -Path $actual) -ne $seal.Files[$rel]) { $problems.Add($rel + ': modified after sealing (SHA-256 differs)') }
+        try { $actualHash = Get-DevBoxFileSha256 -Path $actual }
+        catch {
+            $problems.Add($rel + ': cannot be read (' + $_.Exception.Message + ')')
+            continue
+        }
+        if ($actualHash -ne $seal.Files[$rel]) { $problems.Add($rel + ': modified after sealing (SHA-256 differs)') }
         else { $checked++ }
     }
     $present = Get-DevBoxBundleFile -BundleDir $root -ConfigDir $ConfigDir
