@@ -7,6 +7,8 @@
 set -euo pipefail
 
 src=$1 out=$2 version=$3 versions=$4
+# Semver pre-release "1.3.0-rc.1" -> Debian "1.3.0~rc.1" so that it sorts before "1.3.0".
+version=${version/-/\~}
 shift 4
 name=$(basename "$src")
 epoch=${SOURCE_DATE_EPOCH:-0}
@@ -51,5 +53,5 @@ find "$root" -exec touch -h -d "@${epoch}" {} +
 
 arch=$(sed -n 's/^Architecture: //p' "$root/DEBIAN/control")
 deb="$out/${name}_${version}_${arch}.deb"
-SOURCE_DATE_EPOCH=$epoch dpkg-deb --root-owner-group -Zxz -z6 --build "$root" "$deb" >/dev/null
+SOURCE_DATE_EPOCH=$epoch dpkg-deb --root-owner-group -Zzstd -z9 --build "$root" "$deb" >/dev/null
 echo "build-deb: $deb ($(du -h "$deb" | cut -f1))"

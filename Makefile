@@ -23,8 +23,12 @@ SHELL := /bin/bash
 
 VERSION := $(shell cat VERSION)
 BUILDX_FLAGS ?=
-GIT_SHA ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+ifeq ($(origin GIT_SHA),undefined)
+GIT_SHA := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+endif
+ifeq ($(origin SOURCE_DATE_EPOCH),undefined)
+SOURCE_DATE_EPOCH := $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+endif
 BUILD_DATE := $(shell date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)
 BASE_IMAGE := ubuntu:26.04@sha256:$(shell sed -n 's/^BASE_IMAGE_SHA256=//p' build/versions.env)
 

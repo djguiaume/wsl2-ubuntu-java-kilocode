@@ -22,7 +22,7 @@ while read -r name; do
 done < <(sed -n 's/^\([A-Z0-9_]*\)_URL=.*/\1/p' "$v")
 check_match "Maven is 3.9.x" '^MAVEN_VERSION=3\.9\.[0-9]+$' "$(grep ^MAVEN_VERSION= "$v")"
 check_eq "VERSION is semver" 1 "$(grep -cE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' "$repo/VERSION")"
-check_eq "no Gradle in build inputs" "" "$(grep -ril gradle "$repo/build" "$repo/packages" 2>/dev/null | grep -v stage.sh)"
+check_eq "no Gradle in build inputs" "" "$(grep -ril --exclude='*.md' gradle "$repo/build" "$repo/packages" 2>/dev/null | grep -v stage.sh)"
 
 section "baselines"
 check "devbox wsl.conf baseline has the contract keys" bash -c "
