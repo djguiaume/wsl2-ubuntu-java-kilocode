@@ -9,18 +9,15 @@ Overview:
 2. Fill in the `config/` folder once for the whole team (section 2) and optionally add IDE
    payloads in `ide/` (section 3).
 3. Re-sign the installer with your Authenticode certificate if your execution policy requires it,
-   and **seal** the bundle with `Seal-DevBoxBundle.ps1` (section 4).
+   and regenerate `SHA256SUMS` (section 4).
 4. Distribute the bundle; apply the host policies (sections 5 and 6).
-5. Monitor drift from your management tooling, optionally with the scheduled task the installer
-   registers (section 7).
+5. Monitor drift from your management tooling (section 7).
 
 ## Bundle layout
 
 ```
 devbox-bundle-<version>/
   Install-DevBox.ps1, DevBox.psm1   # installer (sign both)
-  Seal-DevBoxBundle.ps1             # seals the prepared bundle (section 4)
-  devbox-seal.psd1                  # written and signed by Seal-DevBoxBundle.ps1
   toolbox-wsl-<version>.wsl         # the image (never modify)
   toolbox-wsl-<version>.wsl.sigstore.json
   SHA256SUMS
@@ -32,7 +29,7 @@ devbox-bundle-<version>/
     kilo/kilo.jsonc
     kilo/rules/*.md
   ide/                              # optional, pre-seeded IDE payloads (section 3)
-  cosign.exe                        # you add it: the image signature is verified at install time
+  cosign.exe                        # optional, you add it to verify the signature at install time
 ```
 
 The installer validates `config/` before touching anything, then streams `config/` and `ide/` as a
@@ -52,10 +49,10 @@ Before changing anything, verify the downloaded `devbox-bundle-<version>.zip` an
 
 Exact commands, and the offline variant with a saved Sigstore trusted root: [signing.md](signing.md).
 
-At install time the installer fails closed: it verifies the bundle seal (section 4) before it
-reads `config/`, checks the `.wsl` image against `SHA256SUMS` and runs `cosign verify-blob` on it.
-Ship `cosign.exe` (and, for machines without internet, `trustedRoot` + `offline`, see below).
-Only `Install-DevBox.ps1 -SkipSignatureCheck` skips the signature checks; it is logged.
+At install time, the installer always checks the `.wsl` image against `SHA256SUMS`; it also runs
+`cosign verify-blob` when `cosign.exe` is in the bundle folder or in `PATH`. To make the signature
+check mandatory, set `verification.requireSignature` to `true` in `devbox.json` and ship
+`cosign.exe` (and, for machines without internet, `trustedRoot` + `offline`, see below).
 
 ## 2. The `config/` folder
 
@@ -81,9 +78,9 @@ Decisions to take:
 | `distro.installDir` | Keep `%LOCALAPPDATA%\DevBox` unless profiles are roamed or the disk is small; it must be writable by the user. |
 | `user.name` | Leave empty: the sanitised Windows user name is used. |
 | `proxy.http` / `https` / `noProxy` | Fill in when the distro must use an explicit proxy. Applied to `/etc/environment`, `/etc/profile.d/devbox-proxy.sh` and apt. Put the LLM gateway, the repository manager and other internal hosts in `noProxy` if they are reached directly. Leave empty if `wslconfig.autoProxy` (Windows proxy settings mirrored into WSL) is enough. Maven does **not** read these variables: configure its `<proxy>` in `maven/settings.xml`. |
-| `wslconfig.*` | `manage` defaults to `false`: the installer leaves `%UserProfile%\.wslconfig` (shared by all the user's distros) untouched. Prefer the host policies (`DefaultNetworkingMode`, locked) to set networking for everyone. Set `manage: true` only if you want the installer to merge `networkingMode`, `dnsTunneling`, `autoProxy` and `guiApplications: false` into it. |
+| `wslconfig.*` | Keep the defaults (`mirrored`, `dnsTunneling`, `autoProxy`, `guiApplications: false`). If your host policy sets `DefaultNetworkingMode` and locks it, the policy wins. Set `manage: false` if you manage `.wslconfig` yourself. |
 | `llm.*` | Keep `apiKeySecretName: llm-api-key` (it must match the `{file:...}` path in `kilo.jsonc`). `apiKeyEnvVar` lets a software distribution tool pass the key non-interactively. |
-| `verification.*` | Ship `cosign.exe` (or deploy it with device management and set `cosignPath`) and pin it with `cosignSha256` and `cosignVersion`: the signature check is mandatory (`requireSignature` is ignored). For offline machines put a Sigstore `trusted_root.json` in the bundle, set `trustedRoot` to its relative path and `offline: true`. If you rebuild from a fork, set `certificateIdentityRegexp` to your repository (the default accepts only this repository's release workflow). |
+| `verification.*` | `requireSignature: true` once `cosign.exe` is shipped. For offline machines put a Sigstore `trusted_root.json` in the bundle, set `trustedRoot` to its relative path and `offline: true`. If you fork the repository, change `certificateIdentityRegexp`. |
 | `selftest.enabled` | Keep `true`: the self-test at the end of the install catches most configuration errors. |
 
 ### 2.2 `certs/`: CA certificates
@@ -132,7 +129,7 @@ system-wide. Without this file no provider is enabled at all.
 | `provider.<id>` | One OpenAI-compatible endpoint: `npm: "@ai-sdk/openai-compatible"` (bundled, nothing downloaded), `options.baseURL` (the URL that serves `/chat/completions`, usually ending in `/v1`), `options.apiKey: "{file:/etc/kilo/secrets/llm-api-key}"`, and the `models` the gateway serves with their `limit.context` / `limit.output`. |
 | `enabled_providers` | `["<id>"]`: only this provider can be used. The baseline also adds a deny-all `experimental.policies` rule for other providers. |
 | `model`, `small_model` | Default model and the small model used for titles and summaries, as `<provider>/<model>`. Set both, otherwise Kilo may pick a model it cannot reach. |
-| `permission` | `allow`, `ask` or `deny` per tool (`bash`, `edit`, `external_directory`, `webfetch`, `websearch`), or a map of glob patterns. **The last matching pattern wins**: put `"*"` first, then exceptions. Recommended: `bash` ask with a short allow list of read-only commands, `rm -rf *` denied; `edit` ask; `webfetch` and `websearch` deny. These are usability guardrails, not a security control: containment relies on the egress firewall ([kilo-config.md](kilo-config.md#permissions)). |
+| `permission` | `allow`, `ask` or `deny` per tool (`bash`, `edit`, `external_directory`, `webfetch`, `websearch`), or a map of glob patterns. **The last matching pattern wins**: put `"*"` first, then exceptions. Recommended: `bash` ask with a short allow list of read-only commands, `rm -rf *`, `curl *`, `wget *` denied; `edit` ask; `webfetch` and `websearch` deny. |
 | `instructions` | Keep `/etc/kilo/rules/*.md`. |
 | `mcp` | The **approved list** of MCP servers. `type: "remote"` with a `url` (internal HTTPS endpoint), or `type: "local"` with a `command` that already exists in the image. `enabled: false` ships a definition switched off. Tokens: `headers` with `{file:/etc/kilo/secrets/<name>}`, stored with `devbox set-secret <name>`. |
 
@@ -211,29 +208,16 @@ Background and alternatives: [poc/vscode.md](poc/vscode.md).
 Disk budget per user: about 1.1 GB for VS Code (server + Kilo extension), about 2 GB for a
 JetBrains backend.
 
-## 4. Re-sign the installer and seal the bundle
+## 4. Re-sign the installer and regenerate `SHA256SUMS`
 
 Under `AllSigned` (or `RemoteSigned` with a downloaded zip) Windows only runs scripts signed by a
-trusted publisher. Sign `Install-DevBox.ps1`, `DevBox.psm1` and `Seal-DevBoxBundle.ps1` after your
-last change, with a timestamp, and deploy your certificate to *Trusted Publishers* on developer
-machines. Step-by-step: [signing.md](signing.md#re-signing-install-devboxps1-with-a-company-authenticode-certificate).
+trusted publisher. Sign **both** `Install-DevBox.ps1` and `DevBox.psm1` after your last change,
+with a timestamp, then regenerate `SHA256SUMS` and deploy your certificate to *Trusted
+Publishers* on developer machines. Step-by-step: [signing.md](signing.md#re-signing-install-devboxps1-with-a-company-authenticode-certificate).
 
-A `*.ps1`/`*.psm1` whose hash differs from the release `SHA256SUMS` is accepted only when it
-carries a valid Authenticode signature; otherwise the installation stops. The `.wsl` image and the
-schemas must match `SHA256SUMS` exactly. The `.wsl` is never modified, so its cosign signature
-stays valid.
-
-Then, once `config/` and `ide/` are final, **seal** the bundle:
-
-```powershell
-.\Seal-DevBoxBundle.ps1 -SignScripts -TimestampServer <your timestamp URL>
-```
-
-It writes `devbox-seal.psd1` (SHA-256 of every file of the bundle, including `config/` and `ide/`)
-and signs it with your code signing certificate. The installer refuses to read `config/` when the
-seal is missing, unsigned, signed by a certificate that is not in *Trusted Publishers*, or when any
-file was changed, removed or added after sealing. Re-seal after every change of `config/`. Details
-and the hardware-token variant (`-NoSign`, then `signtool`): [signing.md](signing.md#seal-the-bundle).
+The installer reports a changed `*.ps1`/`*.psm1` hash only as a warning ("expected if IT
+re-signed the script"); the `.wsl` image and the schemas must match `SHA256SUMS` exactly. The
+`.wsl` is never modified, so its cosign signature stays valid.
 
 ## 5. Distribute
 
@@ -267,22 +251,6 @@ host: [host-policy.md](host-policy.md). In short:
   the repository manager(s) and the proxy.
 - Deploy the Microsoft Defender for Endpoint plug-in for WSL for EDR visibility.
 
-For restricted environments the policy pack and the default-deny Hyper-V firewall are
-**prerequisites**. The installer checks them on every install and `-ConfigOnly` run, without
-admin rights, and warns (it does not stop) when they are absent:
-
-- `Host policy`: every value of the pack in `HKLM\Software\Policies\WSL` (`AllowInboxWSL`,
-  `AllowWSL1`, `AllowKernelUserSetting`, `AllowKernelCommandLineUserSetting`,
-  `AllowSystemDistroUserSetting`, `AllowDebugShell`, `AllowNestedVirtualization`,
-  `AllowKernelDebugUserSetting`, `AllowNetworkingModeUserSetting`, `AllowFirewallUserSetting`,
-  `AllowDiskMount`, `AllowWSLContainerPrivileged`) set to `0`;
-- `Hyper-V firewall`: the WSL VM (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`) enabled with a default
-  outbound action of `Block` (`Get-NetFirewallHyperVVMSetting`, else every
-  `Get-NetFirewallHyperVProfile` profile). Where these cmdlets do not exist (Windows 10) the
-  warning says that egress is not filtered by the host.
-
-These checks still need validation on a real machine (H4).
-
 ## 7. Drift check from management tooling
 
 `devbox check --json` compares the running distro with the isolation baseline (`/etc/wsl.conf`
@@ -313,18 +281,6 @@ foreach ($d in $distros) {
 if ($failed) { exit 1 } else { Write-Output 'compliant'; exit 0 }
 ```
 
-Instead of (or in addition to) such a script, the installer can register the check as a
-**scheduled task** (#61): set `driftCheck.enabled` to `true` in `devbox.json` (keys in
-[config-templates/README.md](../config-templates/README.md#driftcheck)). Each install, upgrade and
-`-ConfigOnly` run then registers the per-user task `DevBox-DriftCheck-<distro.name>` ("run only
-when user is logged on", no elevation, daily at `driftCheck.time` or at logon) running
-`wsl.exe -d <distro> -u <default user> -- devbox check --json`, and writes the result to
-`<driftCheck.outputDir>\devbox-check-<distro.name>.json`. Collect that file with your device
-management agent (inventory, compliance script or log collection) and alert on `"ok": false` or
-on a file older than a few days. Turning the setting off removes the task at the next
-`-ConfigOnly`; `-Uninstall` removes it with its distro. A console window may flash briefly when
-the task runs (validation on a real machine pending).
-
 Note that the command starts the distro if it is stopped. Remediation is
 `.\Install-DevBox.ps1 -ConfigOnly` (re-applies the managed files) or, for `/etc/wsl.conf` changes,
 a reinstall; investigate who changed it first (the user needs root inside the distro for that).
@@ -333,107 +289,8 @@ Defender for Endpoint hunting ideas for the same baseline are in
 
 ## 8. Updating
 
-- New release: verify, copy your `config/` (and `ide/`) into the new bundle, re-sign, seal,
-  distribute.
+- New release: verify, copy your `config/` (and `ide/`) into the new bundle, re-sign, distribute.
   The installer upgrades side by side and migrates home directories ([upgrade.md](upgrade.md)).
-- Configuration-only change: ship the same bundle with the new `config/`, sealed again; users (or
-  your tooling) run `.\Install-DevBox.ps1 -ConfigOnly`.
+- Configuration-only change: ship the same bundle with the new `config/`; users (or your tooling)
+  run `.\Install-DevBox.ps1 -ConfigOnly`.
 - Supported versions and security fix timelines: [support-policy.md](support-policy.md).
-
----
-
-The sections below cover secrets, data protection and licensing. They apply whatever the
-installer version.
-
-## LLM API keys
-
-The installer stores the key in `/etc/kilo/secrets/llm-api-key` (mode 0400, owned by the default
-user). Kilo needs to read it, so **every process of that user can read it too**: the assistant's
-shell tool, Maven builds and plugins, test code, and any Windows process of the user through
-`wsl -u root` or `\\wsl.localhost`. Plan for the key to leak and limit what a leaked key is worth.
-
-| Rule | Why |
-|------|-----|
-| One **personal** key per developer, issued by the LLM gateway | The gateway logs then attribute every request to a person. A shared team key removes attribution: you cannot tell who sent a prompt or revoke one person's access without breaking everyone. |
-| **Short-lived** keys (for example 30 to 90 days), with expiry enforced by the gateway | Bounds the use of a copied key. |
-| Scope the key to the LLM gateway only, with a rate or cost limit | A leaked key cannot reach other services. |
-| Revoke on leave, on device loss, and after any suspected leak | |
-| Never put a key in `config/`, in `kilo.jsonc` or in a project | `config/` is distributed to every user and copied in clear (see [Credentials and the `config/` folder](#credentials-and-the-config-folder)). |
-
-Rotation (by the developer, or by your tooling in the user's context):
-
-1. Issue the new key at the gateway.
-2. Run `.\Install-DevBox.ps1 -ConfigOnly` from the bundle folder and paste the new key at the
-   prompt, or pass it with `-ApiKey (Read-Host -AsSecureString)` or the environment variable
-   named by `llm.apiKeyEnvVar`. The key goes to `devbox set-secret` on stdin and replaces the file.
-3. Check that Kilo works (`devbox selftest`), then revoke the old key at the gateway.
-
-If your tooling passes the key through `llm.apiKeyEnvVar`, set the variable for that process only,
-never as a persistent user or machine environment variable.
-
-## Credentials and the `config/` folder
-
-Do not put credentials, tokens or private keys anywhere in `config/`, in particular not in
-`maven/settings.xml` (`<server>` passwords). The folder is not a secret store:
-
-- it is distributed unchanged to every developer of the team;
-- at each install and `-ConfigOnly` run, the installer packs `config/` (and `ide/`) into a tar file
-  `devbox-config-<guid>.tar` in the user's `%TEMP%`, in clear, and deletes it after
-  `devbox apply-config` returns (a crash can leave it behind);
-- the installer log `Install-DevBox-<timestamp>.log` is written next to the installer in the
-  bundle folder (or in `%TEMP%` if that folder is read-only), so anyone who can read the bundle
-  folder can read past logs.
-
-Keep repository manager credentials per developer, in environment variables read by
-`settings.xml` (`${env.MAVEN_REPO_USERNAME}`, `${env.MAVEN_REPO_PASSWORD}`, see section 2.3), and
-MCP tokens in `devbox set-secret`.
-
-## Data protection
-
-All work in DevBox (source code, local Git history, `~/.m2/repository`, Kilo sessions, secrets)
-lives in one virtual disk, `ext4.vhdx`, under `distro.installDir`, by default
-`%LOCALAPPDATA%\DevBox\<distro name>\`. It is not encrypted by WSL.
-
-| Topic | Rule |
-|-------|------|
-| Backup | DevBox has no backup. Developers push their work to the Git server; anything not pushed is lost with the virtual disk. Do not rely on Windows profile backup of `%LOCALAPPDATA%` (the disk is large and changes constantly). |
-| Disk encryption | Require host disk encryption (for example BitLocker) on every machine that runs DevBox. It is the only protection of the virtual disk at rest. |
-| Uninstall | `.\Install-DevBox.ps1 -Uninstall` runs `wsl --unregister`, which **deletes the virtual disk and everything in it**, without a recycle bin. The installer asks first unless `-Force` is given. |
-| Retention | When a developer leaves or a machine is reassigned, unregister their DevBox distros (or wipe the profile) as part of the usual device process. Old versions kept after an upgrade (answering **No** to removal) keep a full copy of the home until unregistered. |
-| Windows access | Any Windows process of the user can read the distro's files through `\\wsl.localhost` while it runs. Host EDR and the user's Windows account protection apply. |
-
-What the upgrade migration copies ([upgrade.md](upgrade.md#migration)):
-
-- **What**: the whole home directory of the old default user (projects, Git configuration, SSH
-  keys, `~/.m2/repository`, shell files), except `~/.m2/settings.xml`, `~/.cache` and
-  `~/.vscode-server/bin`. Nothing outside the home is copied.
-- **As which user**: `tar` reads the old home as **root** (so unreadable files are not skipped)
-  and extracts it in the new distro as the **new default user** (`--no-same-owner`), never as
-  root, because the archive is content the user controls (audit finding M1). Root then runs
-  `chown -R -h <user>:` on the new home, which never follows symbolic links.
-- **How**: through a pipe between two `wsl.exe` processes started by `cmd.exe`. No copy is written
-  to a Windows drive or to `%TEMP%`.
-- **After**: the old distro, with its full copy of the data, stays until the user agrees to
-  unregister it.
-
-## Licences and redistribution
-
-This repository is licensed under the [Apache License 2.0](../LICENSE). The image redistributes
-Ubuntu packages, Eclipse Temurin (GPLv2 with Classpath Exception), Apache Maven (Apache 2.0) and
-the Kilo CLI (MIT); see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The full
-per-package list with licences is the SBOM attached to each release.
-
-### IDE binaries and redistribution terms
-
-The `ide/` folder is your organisation's redistribution, not this project's. Before you place
-VS Code Server, VS Code extensions, a JetBrains IDE backend or JetBrains plugins in a bundle,
-check the vendor licence terms with your legal or software asset team:
-
-- VS Code Server and the Remote WSL extension are covered by Microsoft's product licence terms,
-  which restrict redistribution and use with non-Microsoft products.
-- JetBrains IDE backends are covered by the JetBrains licence for your edition and need valid
-  licences for every user; internal redistribution must stay within those terms.
-- Extensions and plugins (including the Kilo extension and plugin) each have their own licence;
-  check each one.
-
-Distribute the bundle only inside the organisation that holds those licences.

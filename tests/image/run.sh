@@ -1,8 +1,7 @@
 #!/bin/bash
 # Image tests (make test). Needs Docker; no Windows.
 #   1. static checks of the repository (pins, Containerfile)
-#   2. toolbox-oci offline (--network none): JDKs, Maven, Kilo, devbox commands, IDE staging;
-#      symbolic links planted in the home directory before apply-config (fresh container)
+#   2. toolbox-oci offline (--network none): JDKs, Maven, Kilo, devbox commands, IDE staging
 #   3. toolbox-oci with network: toolchains sample projects (Maven downloads plugins)
 #   4. the exported .wsl rootfs: normalisation, wsl.conf, devbox check in the imported rootfs
 # Env (set by the Makefile): VERSION OCI_IMAGE WSL_FILE BASE_IMAGE SOURCE_DATE_EPOCH
@@ -30,10 +29,6 @@ if $DOCKER image inspect "$OCI_IMAGE" >/dev/null 2>&1; then
         -e EXPECT_MAVEN_VERSION="$(pin MAVEN_VERSION)" \
         -v "$here:/tests:ro" -v "$repo/config-templates:/config-templates:ro" \
         "$OCI_IMAGE" /tests/in-container/oci-offline.sh || rc=1
-    echo "### toolbox-oci offline: symbolic links in the home directory (#58)"
-    $DOCKER run --rm --network none \
-        -v "$here:/tests:ro" -v "$repo/config-templates:/config-templates:ro" \
-        "$OCI_IMAGE" /tests/in-container/home-symlinks.sh || rc=1
 else
     echo "FAIL: image $OCI_IMAGE not found (run make oci)"
     rc=1

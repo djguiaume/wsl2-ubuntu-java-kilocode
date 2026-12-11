@@ -12,8 +12,7 @@
 // Defaults (from the baseline) when this file does not set them:
 //   "enabled_providers": the providers defined under "provider",
 //   "experimental.policies": deny every provider except those,
-//   "permission": ask for bash (except a short read-only allow list) and edit/external_directory,
-//   deny webfetch/websearch.
+//   "permission": ask for bash/edit/external_directory, deny webfetch/websearch.
 {
   "$schema": "https://app.kilo.ai/config.json",
 
@@ -54,13 +53,6 @@
 
   // --- Permissions: "allow" | "ask" | "deny", or a map of glob patterns -> action ---------------
   // Patterns are evaluated in order and the LAST matching rule wins: put "*" first.
-  // These rules are USABILITY GUARDRAILS, not a security control: they match the command line
-  // only, so the same action through another program (python3, git, java, bash -c ...) is not
-  // matched. Do not add "deny" patterns for network tools (curl, wget): they suggest a
-  // containment they cannot deliver. Containment of the assistant relies on the network egress
-  // firewall (host firewall / proxy, optional devbox.json network.egressAllow) and on
-  // KILO_DISABLE_PROJECT_CONFIG=1 (set by the image). Keep bash on "ask" with a short allow
-  // list of read-only commands.
   "permission": {
     "bash": {
       "*": "ask",
@@ -68,10 +60,10 @@
       "git diff *": "allow",
       "git log *": "allow",
       "ls *": "allow",
-      "pwd": "allow",
       "mvn -v": "allow",
-      // Guards against an accidental recursive delete only.
-      "rm -rf *": "deny"
+      "rm -rf *": "deny",
+      "curl *": "deny",
+      "wget *": "deny"
     },
     "edit": "ask",
     "external_directory": "ask",

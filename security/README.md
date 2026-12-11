@@ -43,11 +43,8 @@ scan. An expired entry therefore makes the gate fail again until it is reviewed.
 Workflow:
 
 1. Open an issue labelled `security` with the finding, the analysis and the proposed expiry.
-2. Add the entries in a pull request referencing the issue. `security/` is code-owned
-   ([.github/CODEOWNERS](../.github/CODEOWNERS)); once the project has a second maintainer the
-   `main` ruleset requires a code owner approval, so an entry cannot be accepted by its author
-   alone ([docs/release-process.md](../docs/release-process.md)). Until then, the pull request
-   stays open at least one day and says that it was self-reviewed.
+2. Add the entries in a pull request referencing the issue. The pull request needs the approval
+   of a second maintainer (configure `security/` in `CODEOWNERS` and branch protection).
 3. Before the expiry, review again: renew (new date, new statement, new approval) or remove.
 4. Remove the entry as soon as a fixed package is available and the image is rebuilt.
 
@@ -60,12 +57,6 @@ Example entries are at the top of each file (commented out).
 SBOMs). Do not allowlist a real secret: remove it from the history and rotate it. A finding in
 the bundle fails the build; a finding in the repository fails `lint.yml`. Findings are redacted in
 the logs and uploaded to code scanning.
-
-## Reporting in the release notes
-
-Each release note publishes the number of **unfixed** CRITICAL and HIGH findings (no fixed version
-upstream yet), counted from the Trivy reports of the release build, so that the residual risk
-accepted with each release is visible (audit M7).
 
 ## Weekly rescan
 

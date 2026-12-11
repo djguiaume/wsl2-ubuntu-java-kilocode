@@ -6,10 +6,10 @@
 # Default owner of everything.
 *                       @djguiaume
 
-# CI/CD, release, CODEOWNERS itself, Dependabot, PR template.
+# CI/CD, release, CODEOWNERS itself, PR template.
 /.github/               @djguiaume
 
-# Pinned upstream binaries (URL, SHA-256, publisher key fingerprints) and pinned CI tools.
+# Pinned upstream binaries (URL, SHA-256) and pinned CI tools.
 /build/versions.env     @djguiaume
 /ci/tools.env           @djguiaume
 

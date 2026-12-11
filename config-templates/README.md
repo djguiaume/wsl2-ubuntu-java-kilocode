@@ -11,7 +11,6 @@ without mounting any Windows drive.
 | `kilo/rules/*.md` | image | not validated (plain Markdown) |
 | `maven/settings.xml` | image | XML well-formedness, root element `<settings>`, DTDs refused |
 | `certs/*.crt` | IT | PEM format (see [certs/README.md](certs/README.md)) |
-| `apt/*.asc`, `apt/*.gpg` | IT (optional) | not validated; the key named by `apt.mirror.keyFile` |
 
 Any other `*.json` / `*.jsonc` file is checked for syntax only.
 
@@ -26,13 +25,10 @@ key has the default shown. Unknown keys are rejected so that typos are caught be
   "distro": { "name": "DevBox", "versionedName": true, "installDir": "%LOCALAPPDATA%\\DevBox" },
   "user": { "name": "" },
   "proxy": { "http": "", "https": "", "noProxy": "localhost,127.0.0.1,::1" },
-  "network": { "egressAllow": [] },
-  "apt": { "mirror": { "url": "", "suites": [], "components": [], "keyFile": "" } },
-  "wslconfig": { "manage": false, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
+  "wslconfig": { "manage": true, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
   "llm": { "apiKeySecretName": "llm-api-key", "apiKeyEnvVar": "DEVBOX_LLM_API_KEY", "promptForApiKey": true },
-  "verification": { "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false, "cosignPath": "", "cosignSha256": "", "cosignVersion": "" },
-  "selftest": { "enabled": true },
-  "driftCheck": { "enabled": false, "outputDir": "%LOCALAPPDATA%\\DevBox\\drift", "schedule": "daily", "time": "10:00" }
+  "verification": { "requireSignature": false, "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false },
+  "selftest": { "enabled": true }
 }
 ```
 
@@ -65,45 +61,16 @@ there is no proxy or when `wslconfig.autoProxy` is enough.
 | `https` | `""` | HTTPS proxy URL. |
 | `noProxy` | `localhost,127.0.0.1,::1` | Comma-separated hosts and domains reached directly. |
 
-### `network`
-
-Applied inside the distro by `devbox apply-config`. Opt-in, off by default.
-
-| Key | Default | Meaning |
-|-----|---------|---------|
-| `egressAllow` | `[]` | Per-distro egress restriction. When the list is not empty, processes of the non-root users (shells, IDE servers, Kilo, builds) may only reach these IPv4/IPv6 addresses or CIDRs, plus loopback: `devbox apply-config` writes `/etc/systemd/system/user-.slice.d/50-devbox-egress.conf` (`IPAddressDeny=any`, `IPAddressAllow=`), root sessions are exempted. List the proxy, the LLM gateway, the Maven/apt mirrors and the DNS resolver. Empty or absent: the drop-in is removed. Effective after `wsl --terminate <distro>`; `devbox check` reports `network:egress-restriction`. **Untested on the WSL2 kernel** (needs cgroup v2 and BPF): see [docs/host-policy.md](../docs/host-policy.md#per-distro-egress-restriction-devboxjson-networkegressallow). |
-
-### `apt`
-
-Applied inside the distro by `devbox apply-config` (see [docs/apt-repo.md](../docs/apt-repo.md)).
-
-| Key | Default | Meaning |
-|-----|---------|---------|
-| `mirror.url` | `""` | Internal mirror of the Ubuntu archive, for example `https://nexus.example.internal/repository/ubuntu/`. When set, `/etc/apt/sources.list.d/devbox-mirror.sources` (deb822) is written and the stock `ubuntu.sources` is disabled (renamed to `ubuntu.sources.disabled`); when empty, the mirror file is removed and the stock file restored. |
-| `mirror.suites` | `[]` | Empty: `<codename> <codename>-updates <codename>-security` of the image. |
-| `mirror.components` | `[]` | Empty: `main restricted universe multiverse`. |
-| `mirror.keyFile` | `""` | OpenPGP public key of the mirror, relative to the `config/` folder (for example `apt/mirror-key.asc`; `.asc` armored or `.gpg` binary), installed as `/etc/apt/keyrings/devbox-mirror.<ext>`. Empty: the Ubuntu archive key, for a mirror that re-publishes the signed Ubuntu indexes unchanged. |
-
 ### `wslconfig`
 
-`%UserProfile%\.wslconfig` is shared by **every** WSL distribution of the user (same virtual
-machine, kernel and network). By default (`manage: false`) the installer never reads or writes it,
-so other distros of the developer are not affected. Set `manage` to `true` to opt in: the keys
-below are then merged into its `[wsl2]` section; other keys, sections and comments are preserved,
-a timestamped backup (`.wslconfig.devbox-<timestamp>.bak`) is written first, a warning is shown
-for every value that is changed, and the self-test checks them. Changes apply after
-`wsl --shutdown`.
-
-With `manage: false` the WSL defaults (or what the user or your device management put in
-`.wslconfig`) apply: NAT networking, and WSLg (`guiApplications`) enabled unless set otherwise.
-The in-distro isolation baseline (`/etc/wsl.conf`: no drive mounts, no interop, GPU off) does not
-depend on `.wslconfig`. To enforce the networking mode for everyone, prefer the host policies
-`DefaultNetworkingMode` and `AllowNetworkingModeUserSetting` (see
-[docs/host-policy.md](../docs/host-policy.md)).
+Keys merged into the `[wsl2]` section of `%UserProfile%\.wslconfig`. This file is shared by every
+WSL distribution of the user: other keys, sections and comments are preserved, a timestamped
+backup (`.wslconfig.devbox-<timestamp>.bak`) is written first, and a warning is shown for every
+value that is changed. Changes apply after `wsl --shutdown`.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `manage` | `false` | `true` lets the installer merge the keys below into `.wslconfig`. `-NoWslConfig` on the command line always wins. |
+| `manage` | `true` | Set to `false` to never touch `.wslconfig` (same as `-NoWslConfig`). |
 | `networkingMode` | `mirrored` | `mirrored` (Windows 11 22H2+, the distro shares the Windows network stack and VPN), `nat`, `none` or `virtioproxy`. |
 | `dnsTunneling` | `true` | Resolve DNS through Windows (works with VPN and split DNS). |
 | `autoProxy` | `true` | Make the Windows proxy settings visible to the distro. |
@@ -121,46 +88,20 @@ The key never appears on a command line: it is sent to `devbox set-secret` on st
 
 ### `verification`
 
-Verification fails closed (#54). Before it reads this file, the installer checks the bundle seal
-`devbox-seal.psd1` written and Authenticode-signed by IT with `Seal-DevBoxBundle.ps1` (every file
-of the bundle, including `config/` and `ide/`, must match it; see
-[docs/signing.md](../docs/signing.md#seal-the-bundle)). It then checks the `.wsl` image against
-`SHA256SUMS` and verifies its cosign (Sigstore keyless) signature `<image>.sigstore.json`. A missing
-seal, `cosign.exe` or `.sigstore.json` stops the installation; only the command-line switch
-`Install-DevBox.ps1 -SkipSignatureCheck` (logged) skips the signature checks. Nothing in this file
-can weaken them.
+The `.wsl` image is always checked against `SHA256SUMS`. These keys control the cosign
+(Sigstore keyless) check of `<image>.sigstore.json`, done when `cosign.exe` is in the bundle folder
+or in `PATH`.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `certificateIdentityRegexp` | `^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$` | Expected signer identity (`--certificate-identity-regexp`). The default is the release workflow of this repository on a `v*` tag; if you rebuild from a fork or an internal mirror, set your own repository here. |
+| `requireSignature` | `false` | `true` makes a missing cosign or bundle fatal (same as `-RequireSignature`). A failed verification is always fatal. |
+| `certificateIdentityRegexp` | release workflow of this repository on a `v*` tag | Expected signer identity (`--certificate-identity-regexp`). |
 | `certificateOidcIssuer` | `https://token.actions.githubusercontent.com` | Expected OIDC issuer. |
 | `trustedRoot` | `""` | Path (relative to the bundle) of a Sigstore `trusted_root.json` for machines without internet access (`--trusted-root`). |
 | `offline` | `false` | Pass `--offline` to cosign (verify with the material in the bundle only). |
-| `cosignPath` | `""` | Explicit path of `cosign.exe`, for example a copy deployed by device management (`%ProgramFiles%\Sigstore\cosign.exe`); environment variables are expanded, a relative path is relative to the bundle. When set, it is the only cosign used: no fallback to the bundle folder or `PATH`. Empty: `cosign.exe` in the bundle folder, then in `PATH`. |
-| `cosignSha256` | `""` | Pinned SHA-256 of `cosign.exe` (64 hex characters). Any other binary is refused before it is run. Empty: the installer logs the path, SHA-256 and version it found as a warning. |
-| `cosignVersion` | `""` | Pinned cosign version, as printed by `cosign version` (`2.4.1` or `v2.4.1`). A different version is refused. |
-| `requireSignature` | (none) | Deprecated and ignored: signatures are always required. Still accepted so that older files stay valid. |
 
 ### `selftest`
 
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | Run the Windows-side checks and `devbox selftest --json` at the end of the install. |
-
-### `driftCheck`
-
-Opt-in scheduled isolation drift check (#61). When enabled, the installer (install, upgrade and
-`-ConfigOnly`) registers a **per-user** Windows scheduled task `DevBox-DriftCheck-<distro.name>`
-that runs, as the logged-on user and without elevation,
-`wsl.exe -d <distro> -u <default user> -- devbox check --json` and writes its output to
-`<outputDir>\devbox-check-<distro.name>.json` (errors to `.err` next to it), where your device
-management agent can collect it. An upgrade re-points the task to the new distro; setting
-`enabled` back to `false` removes the task at the next run of the installer; `-Uninstall` removes
-it with the distro it targets. See [docs/admin-guide.md](../docs/admin-guide.md#7-drift-check-from-management-tooling).
-
-| Key | Default | Meaning |
-|-----|---------|---------|
-| `enabled` | `false` | Register the scheduled task. |
-| `outputDir` | `%LOCALAPPDATA%\DevBox\drift` | Folder of the JSON result; environment variables are expanded at install time. Must not contain `"`, `!`, `^`, `&`, `\|`, `<`, `>` (the task runs through `cmd.exe`). |
-| `schedule` | `daily` | `daily` (at `time`) or `logon` (at each logon of the user). |
-| `time` | `10:00` | Local time of the daily run (`HH:mm`). A missed run starts as soon as possible. |

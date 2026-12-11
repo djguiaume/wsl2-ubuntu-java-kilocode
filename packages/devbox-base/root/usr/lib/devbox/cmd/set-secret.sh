@@ -38,7 +38,7 @@ main_set_secret() {
     [[ -n $value ]] || die 2 "empty secret on stdin"
     [[ $value != *$'\n'* ]] || die 2 "the secret must be a single line"
     printf '%s' "$value" > "$tmp"
-    chown -h "$user:$group" "$tmp"
+    chown "$user:$group" "$tmp"
     chmod 0400 "$tmp"
     mv -f "$tmp" "$dir/$name"
     trap - EXIT

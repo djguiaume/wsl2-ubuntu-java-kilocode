@@ -17,9 +17,7 @@ by hand (GitHub does not let a workflow or an outside tool change them without a
 | A release is built only from a commit that is on `main` | `release.yml`, job `check-version`, step "Tagged commit must be on main" | workflow (fails the release) |
 | The tag equals `v` + `VERSION` | `release.yml`, job `check-version` | workflow |
 | Signing and publishing wait for a human approval | `release.yml`, job `publish`, `environment: release` (required reviewer, deployments only from `v*` tags) | GitHub environment |
-| Release builds do not reuse the shared build cache | `build.yml` input `no-cache: true` from `release.yml` | workflow |
-| Releases `0.x` are published as pre-releases | `release.yml`, job `check-version` | workflow |
-| Signatures, provenance and SBOM attestations | `release.yml`, job `publish` ([signing.md](signing.md)) | workflow + Sigstore |
+| Signatures and provenance | `release.yml`, job `publish` ([signing.md](signing.md)) | workflow + Sigstore |
 | Private vulnerability reporting | [SECURITY.md](../SECURITY.md) | GitHub setting |
 | Contribution rules and pin-change evidence | [CONTRIBUTING.md](../CONTRIBUTING.md), [pull request template](../.github/pull_request_template.md) | review |
 
@@ -47,8 +45,8 @@ unchanged (`.../.github/workflows/release.yml@refs/tags/vX.Y.Z`), so the verific
    (Actions tab, or the e-mail notification), checks that the tag, the commit and the build
    results are the expected ones, and clicks **Review deployments**, ticks `release`, **Approve and
    deploy**.
-5. `publish` signs, attests, pushes the image and creates the GitHub release (pre-release for
-   `0.x` and for `-rc.N`-style versions).
+5. `publish` signs, attests provenance, pushes the image and creates the GitHub release
+   (pre-release for `-rc.N`-style versions).
 
 A tag pushed on a commit that is not on `main` makes the release fail before any build; delete
 the tag (admins only) and tag the right commit.

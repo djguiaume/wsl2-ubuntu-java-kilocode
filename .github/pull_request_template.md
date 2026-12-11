@@ -34,15 +34,13 @@ with a second source):
 
 ```
 
-**Publisher signature** (Temurin, Maven: `gpg --verify` output or the
-`fetch: <NAME> signature OK (OpenPGP key ...)` lines of the build log; if a key fingerprint
-changed, where the new fingerprint is published):
+**Publisher signature** (Temurin, Maven: `gpg --verify` output, run by hand):
 
 ```text
 
 ```
 
-**Kilo CLI** (no publisher signature exists: download URL on the `Kilo-Org/kilocode` GitHub
+**Kilo CLI** (download URL on the `Kilo-Org/kilocode` GitHub
 release, SHA-256 compared with the npm package `@kilocode/cli-linux-x64` of the same version,
 release notes read):
 

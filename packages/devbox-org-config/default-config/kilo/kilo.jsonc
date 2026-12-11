@@ -2,22 +2,5 @@
 // No provider is enabled until IT applies its own config/kilo/kilo.jsonc
 // (see config-templates/kilo/kilo.jsonc and docs/kilo-config.md).
 {
-  "$schema": "https://app.kilo.ai/config.json",
-
-  // Usability guardrails, not a security boundary (containment relies on the egress firewall,
-  // docs/kilo-config.md): bash asks for everything except a short list of read-only commands.
-  "permission": {
-    "bash": {
-      "*": "ask",
-      "git status *": "allow",
-      "git diff *": "allow",
-      "git log *": "allow",
-      "ls *": "allow",
-      "pwd": "allow"
-    },
-    "edit": "ask",
-    "external_directory": "ask",
-    "webfetch": "deny",
-    "websearch": "deny"
-  }
+  "$schema": "https://app.kilo.ai/config.json"
 }

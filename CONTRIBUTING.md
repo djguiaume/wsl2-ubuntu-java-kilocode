@@ -64,10 +64,9 @@ checked:
 - the official upstream release page or download URL;
 - where the SHA-256 comes from (upstream checksums file, or computed on a download from the
   official source, compared with a second source when one exists);
-- for Temurin and Maven: the output of the publisher signature check (`gpg --verify` or the
-  `fetch: <NAME> signature OK` line of the build log) and, if the signing key changed, where the
-  new fingerprint was published (Adoptium documentation, Apache Maven `KEYS` file);
-- for the Kilo CLI, which has no publisher signature: the checks done instead (download from the
+- for Temurin and Maven: the output of `gpg --verify` on the publisher signature, run by hand
+  (Adoptium key, Apache Maven `KEYS` file);
+- for the Kilo CLI: the checks done instead (download from the
   GitHub release of `Kilo-Org/kilocode`, comparison with the npm package `@kilocode/cli-linux-x64`
   of the same version, release notes read for the changed version);
 - for a GitHub Action: the `git ls-remote --tags https://github.com/<owner>/<repo>` line that maps
@@ -76,10 +75,6 @@ checked:
 
 Changing any pin also needs at least a PATCH bump of `VERSION` before the next release
 ([docs/versioning.md](docs/versioning.md)).
-
-Dependabot opens pull requests for GitHub Actions; the weekly `upstream-watch` workflow opens an
-issue when a pinned binary or tool has a newer upstream release. Both still need the evidence
-above.
 
 ## Releases and tags
 

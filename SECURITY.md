@@ -27,7 +27,7 @@ The rules are in [docs/support-policy.md](docs/support-policy.md); in short:
 
 | Version | Supported |
 |---------|-----------|
-| Latest `0.x` (pre-release, proof of concept and pilot) | Best effort: fixes land in the next `0.x` only; always move to the latest `0.x` |
+| Latest `0.x` (proof of concept and pilot) | Best effort: fixes land in the next `0.x` only; always move to the latest `0.x` |
 | Older `0.x` | No |
 | From 1.0.0: the current minor release and the previous one, latest patch of each | Yes |
 | A minor release in its 90-day end-of-life notice period | Critical and high security fixes only |

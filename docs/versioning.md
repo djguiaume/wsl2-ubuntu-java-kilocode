@@ -53,8 +53,7 @@ install, reconfigure and upgrade ([upgrade.md](upgrade.md)).
 ## Component versions
 
 Third-party versions are not part of the toolbox version; they are pinned in
-`build/versions.env` (`<NAME>_VERSION`, `_URL`, `_SHA256`, and `_PGP_SIGNATURE`,
-`_PGP_FINGERPRINT` for publisher-signed binaries, see [ci.md](ci.md)) and recorded in
+`build/versions.env` (`<NAME>_VERSION`, `_URL`, `_SHA256`) and recorded in
 `/etc/devbox-release` and the SBOMs. Changing any pin requires at least a PATCH bump of
 `VERSION`.
 

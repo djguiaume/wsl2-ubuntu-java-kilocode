@@ -44,26 +44,6 @@
 | Hyper-V firewall egress rules | _TODO_ | | |
 | Defender for Endpoint plug-in for WSL | _TODO_ | | |
 
-## Security validations (audit finding H4)
-
-Run on at least one Windows 11 machine and one managed machine with the host policies applied.
-Collect the evidence with [Collect-Evidence.ps1](Collect-Evidence.ps1) before and after each
-test, and attach the zip names in the Evidence column.
-
-| Item | How to test | Expected | Result | Evidence |
-|------|-------------|----------|--------|----------|
-| Signature check fails closed | Change one byte of the `.wsl` image, then separately one file in `config/` and one in `ide/`, and run `.\Install-DevBox.ps1` | Install stops before touching WSL; nothing registered; reason in the log | _TODO_ | |
-| Missing `cosign.exe` or seal | Remove `cosign.exe` (or the signed manifest) and run the installer without switches | Install stops; it continues only with `-SkipSignatureCheck`, which is logged as a warning | _TODO_ | |
-| `.wslconfig` untouched by default | Hash `%UserProfile%\.wslconfig` (or note it is absent), install with the default `devbox.json` | Same hash after install, or still absent; no `.wslconfig.devbox-*.bak` created | _TODO_ | |
-| Other distros unaffected | With a second distro installed (for example stock Ubuntu), record `wsl -l -v`, its `/etc/wsl.conf` and a test of `/mnt/c` and `cmd.exe` before and after the DevBox install | Second distro unchanged: same mounts, interop and settings | _TODO_ | |
-| Host policy warning | Install on a machine without WSL host policies and without Hyper-V firewall default-deny | Installer prints a warning naming the missing controls; install continues | _TODO_ | |
-| `apply-config` refuses symlinks | As the default user, replace `~/.vscode-server/server-env-setup` and `~/.m2/settings.xml` with symlinks to `/etc/shadow`, then run `.\Install-DevBox.ps1 -ConfigOnly` | Symlinks refused with a warning; `ls -l /etc/shadow` still `root:shadow` | _TODO_ | |
-| Egress restriction (only if `network.egressAllow` is set) | As the default user: `curl` an allowed host and a non-allowed host; as root (`wsl -u root`): the same | User: allowed host works, other host blocked. Root: not filtered (documented). Record the WSL kernel version | _TODO_ | |
-| Mirrored loopback closed | Start a listener on Windows `127.0.0.1:<port>`, connect from the distro, with and without `-LoopbackEnabled False` | Connection refused once loopback is disabled; VS Code Remote WSL still works | _TODO_ | |
-| Kilo project configuration disabled | `echo $KILO_DISABLE_PROJECT_CONFIG` in a new shell; clone a test repository with `.kilo/` defining an MCP server and start `kilo` | Variable is `1`; the project MCP server is not started; `devbox selftest` stays green | _TODO_ | |
-| Shared-kernel sysctl values | `sysctl kernel.yama.ptrace_scope kernel.kptr_restrict kernel.dmesg_restrict` in DevBox and in another distro | Values listed in [hardening-exceptions.md](../hardening-exceptions.md#kernel-parameters-on-the-shared-wsl2-kernel); note any key missing | _TODO_ | |
-| Drift check task | Let the scheduled task run, then change `/etc/wsl.conf` as root (`interop enabled=true`) and wait for the next run | First run reports `ok: true`; after the change the output names `wsl.conf:interop.enabled`; output collected by device management | _TODO_ | |
-
 ## Issues raised
 
 | Issue | Area | Severity | Status | Resolution |

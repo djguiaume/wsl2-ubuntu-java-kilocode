@@ -7,19 +7,8 @@
   "autoupdate": false,
   "share": "disabled",
   "enabled_providers": [],
-  // Permissions are usability guardrails for the assistant, not a security boundary: a command
-  // pattern cannot stop the same action through another program (python3, git, java, bash -c).
-  // Containment relies on the network egress firewall (docs/kilo-config.md). bash asks for
-  // everything except a short list of read-only commands; the last matching pattern wins.
   "permission": {
-    "bash": {
-      "*": "ask",
-      "git status *": "allow",
-      "git diff *": "allow",
-      "git log *": "allow",
-      "ls *": "allow",
-      "pwd": "allow"
-    },
+    "bash": "ask",
     "edit": "ask",
     "external_directory": "ask",
     "webfetch": "deny",

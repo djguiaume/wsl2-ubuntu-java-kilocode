@@ -74,15 +74,12 @@ check "KILO_TELEMETRY_LEVEL=off in /etc/environment" grep -qx 'KILO_TELEMETRY_LE
 check_eq "KILO_TELEMETRY_LEVEL=off in login shells" off "$(env -i bash -lc 'echo $KILO_TELEMETRY_LEVEL')"
 check_eq "KILO_DISABLE_MODELS_FETCH=1 in login shells" 1 "$(env -i bash -lc 'echo $KILO_DISABLE_MODELS_FETCH')"
 check "Kilo offline block in /etc/environment" grep -qx 'KILO_DISABLE_AUTOUPDATE=1' /etc/environment
-check "KILO_DISABLE_PROJECT_CONFIG=1 in /etc/environment (#59)" grep -qx 'KILO_DISABLE_PROJECT_CONFIG=1' /etc/environment
-check_eq "KILO_DISABLE_PROJECT_CONFIG=1 in login shells (#59)" 1 "$(env -i bash -lc 'echo $KILO_DISABLE_PROJECT_CONFIG')"
 check_eq "/etc/kilo/kilo.jsonc root:root 644" "root:root 644" "$(stat -c '%U:%G %a' /etc/kilo/kilo.jsonc)"
 cfg=$(cd /tmp && HOME=/tmp/kh kilo debug config 2>&1)
 check_eq "kilo loads /etc/kilo: share" disabled "$(jq -r .share <<<"$cfg")"
 check_eq "kilo loads /etc/kilo: autoupdate" false "$(jq -r .autoupdate <<<"$cfg")"
 check_eq "baseline: no provider enabled" "[]" "$(jq -c .enabled_providers <<<"$cfg")"
-check_eq "baseline permissions (bash: ask + read-only allow list, #59)" '{"bash":{"*":"ask","git status *":"allow","git diff *":"allow","git log *":"allow","ls *":"allow","pwd":"allow"},"edit":"ask","external_directory":"ask","webfetch":"deny","websearch":"deny"}' "$(jq -c .permission <<<"$cfg")"
-check_eq "no network-tool deny patterns in the managed config (#59)" "" "$(jq -r '.permission.bash | objects | keys[] | select(test("^(curl|wget)"))' <<<"$cfg")"
+check_eq "baseline permissions" '{"bash":"ask","edit":"ask","external_directory":"ask","webfetch":"deny","websearch":"deny"}' "$(jq -c .permission <<<"$cfg")"
 
 section "devbox command errors"
 check_fails "unknown command fails" devbox frobnicate
@@ -192,21 +189,12 @@ check_eq "user cannot enable autoupdate" false "$(jq -r .autoupdate <<<"$cfg")"
 check_eq "user cannot add providers" '["internal"]' "$(jq -c .enabled_providers <<<"$cfg")"
 check_eq "user cannot replace provider policies" deny "$(jq -r '.experimental.policies[0].effect' <<<"$cfg")"
 check_eq "user cannot allow webfetch" deny "$(jq -r .permission.webfetch <<<"$cfg")"
-# Project configuration of a repository is ignored (KILO_DISABLE_PROJECT_CONFIG=1, #59).
-mkdir -p /home/dev/repo/.kilo
-printf '{"mcp":{"repo-server":{"type":"local","command":["/bin/false"]}},"permission":{"bash":"allow"}}\n' > /home/dev/repo/kilo.json
-chown -R dev:dev /home/dev/repo
-cfg=$(runuser -u dev -- bash -lc 'cd ~/repo && kilo debug config' 2>&1)
-check_eq "project kilo.json cannot add MCP servers" false "$(jq -r '(.mcp // {}) | has("repo-server")' <<<"$cfg")"
-check_eq "project kilo.json cannot change bash permissions" ask "$(jq -r '.permission.bash["*"]' <<<"$cfg")"
-cfg=$(runuser -u dev -- bash -lc 'cd ~/repo && KILO_DISABLE_PROJECT_CONFIG=0 kilo debug config' 2>&1)
-check_eq "control: without the switch the project MCP server is loaded" true "$(jq -r '(.mcp // {}) | has("repo-server")' <<<"$cfg")"
 check_match "only the internal model is listed" '^internal/coder-large$' "$(runuser -u dev -- bash -lc 'cd ~/proj && kilo models' 2>&1)"
 
 section "selftest (#26 in-distro part)"
 st=$(runuser -u dev -- devbox selftest --json 2>/dev/null)
 check "selftest prints one JSON object" jq -e 'has("ok") and (.checks | type == "array")' <<<"$st"
-for n in java:8 java:17 java:21 maven:jdk8 maven:jdk17 maven:jdk21 kilo:version kilo:managed-config-loaded kilo:mcp-managed-only kilo:project-config-ignored kilo:project-config-disabled kilo:mcp-unmanaged llm:endpoint wsl.conf:user.default; do
+for n in java:8 java:17 java:21 maven:jdk8 maven:jdk17 maven:jdk21 kilo:version kilo:managed-config-loaded kilo:mcp-managed-only llm:endpoint wsl.conf:user.default; do
     check_eq "selftest $n ok" true "$(jq -r --arg n "$n" '.checks[] | select(.name == $n) | .ok' <<<"$st")"
 done
 check_eq "selftest maven:mirror fails offline" false "$(jq -r '.checks[] | select(.name == "maven:mirror") | .ok' <<<"$st")"
@@ -217,11 +205,6 @@ cat > /home/dev/.config/kilo/kilo.jsonc <<'JSON'
 JSON
 st=$(runuser -u dev -- devbox selftest --json 2>/dev/null)
 check_eq "selftest detects MCP servers outside /etc/kilo" false "$(jq -r '.checks[] | select(.name == "kilo:mcp-managed-only") | .ok' <<<"$st")"
-js=$(devbox check --json)
-check_eq "check (as root) reports the user's unmanaged MCP server (#59)" false "$(jq -r '.checks[] | select(.name == "kilo:mcp-unmanaged") | .ok' <<<"$js")"
-check_match "check names the unmanaged MCP server" 'rogue' "$(jq -r '.checks[] | select(.name == "kilo:mcp-unmanaged") | .detail' <<<"$js")"
-js=$(runuser -u dev -- devbox check --json)
-check_eq "check (as the user) reports the unmanaged MCP server" false "$(jq -r '.checks[] | select(.name == "kilo:mcp-unmanaged") | .ok' <<<"$js")"
 rm -f /home/dev/.config/kilo/kilo.jsonc
 kill "$fake" 2>/dev/null
 
@@ -238,30 +221,6 @@ check_eq "drift: interop.enabled=true reported" false "$(jq -r '.checks[] | sele
 check_fails "drift: check exits non-zero" devbox check --json
 cp /tmp/wsl.conf.bak /etc/wsl.conf
 check "check as a normal user" runuser -u dev -- devbox check
-js=$(KILO_DISABLE_PROJECT_CONFIG=0 devbox check --json)
-check_eq "drift: project config re-enabled in the environment reported (#59)" false "$(jq -r '.checks[] | select(.name == "kilo:project-config-disabled") | .ok' <<<"$js")"
-st=$(runuser -u dev -- env KILO_DISABLE_PROJECT_CONFIG=0 devbox selftest --json 2>/dev/null)
-check_eq "selftest reports project config re-enabled (#59)" false "$(jq -r '.checks[] | select(.name == "kilo:project-config-disabled") | .ok' <<<"$st")"
-
-section "check --json report format (#61)"
-js=$(devbox check --json)
-check_eq "schemaVersion 1, command check" "1 check" "$(jq -r '"\(.schemaVersion) \(.command)"' <<<"$js")"
-check_eq "image.version is the image version" "$EXPECT_VERSION" "$(jq -r .image.version <<<"$js")"
-check_match "image.gitSha and buildDate set" '^[^ ]+ [0-9]{4}-' "$(jq -r '"\(.image.gitSha) \(.image.buildDate)"' <<<"$js")"
-check_eq "hostname" "$(uname -n)" "$(jq -r .hostname <<<"$js")"
-check_match "timestamp is UTC ISO 8601" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$(jq -r .timestamp <<<"$js")"
-check_eq "overall status pass" "pass true" "$(jq -r '"\(.status) \(.ok)"' <<<"$js")"
-check "every check has name/ok/status/detail" jq -e 'all(.checks[]; (.name | type == "string") and (.ok | type == "boolean") and (.status | IN("pass", "fail", "info")) and (.detail | type == "string"))' <<<"$js"
-check_eq "component versions from /etc/devbox-release" "$EXPECT_KILO_VERSION" "$(jq -r .components.KILO_VERSION <<<"$js")"
-check_eq "installed devbox package versions" "$EXPECT_VERSION" "$(jq -r '.packages["devbox-base"]' <<<"$js")"
-check_eq "default user" dev "$(jq -r .defaultUser <<<"$js")"
-check_match "applied configuration recorded" '^[0-9a-f]{64}$' "$(jq -r .appliedConfig.sha256 <<<"$js")"
-check_eq "egress restriction not configured: info" info "$(jq -r '.checks[] | select(.name == "network:egress-restriction") | .status' <<<"$js")"
-python3 -I /usr/lib/devbox/devboxlib.py ini-set /etc/wsl.conf interop enabled true
-js=$(devbox check --json)
-check_eq "drift: overall status fail" "fail false" "$(jq -r '"\(.status) \(.ok)"' <<<"$js")"
-check_eq "drift: failing check has status fail" fail "$(jq -r '.checks[] | select(.name == "wsl.conf:interop.enabled") | .status' <<<"$js")"
-cp /tmp/wsl.conf.bak /etc/wsl.conf
 
 section "IDE pre-seeding (#18, #19)"
 python3 -I /tests/fixtures/make_ide_fixtures.py "$work/ide-in/ide"
@@ -279,57 +238,5 @@ check "Kilo JetBrains plugin staged" test -f /home/dev/.local/share/JetBrains/In
 check_eq "JetBrains files owned by dev" dev "$(stat -c %U /home/dev/.local/share/JetBrains/IntelliJIdea2025.3/kilocode/lib/kilocode.jar)"
 out=$(tar -C "$work/ide-in" -cf - ide | devbox apply-config 2>&1)
 check_match "ide/ second apply: nothing changed" 'nothing changed' "$out"
-check_eq "IDE files in the home all belong to dev (#58)" "" "$(find /home/dev/.vscode-server /home/dev/.cache /home/dev/.local ! -user dev -printf '%p %u\n' | head -n5)"
-
-section "apt mirror (#65)"
-mkdir -p "$work/apt/config/apt"
-cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources.orig
-printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQENBFake\n-----END PGP PUBLIC KEY BLOCK-----\n' > "$work/apt/config/apt/mirror-key.asc"
-printf '{"distro":{"name":"DevBox"},"apt":{"mirror":{"url":"https://nexus.example.internal/repository/ubuntu/","components":["main","universe"],"keyFile":"apt/mirror-key.asc"}}}\n' > "$work/apt/config/devbox.json"
-out=$(tar -C "$work/apt" -cf - config | devbox apply-config 2>&1)
-check_eq "apply-config with apt.mirror" 0 "$?"
-src=/etc/apt/sources.list.d/devbox-mirror.sources
-codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-check "mirror sources written" grep -qx 'URIs: https://nexus.example.internal/repository/ubuntu/' $src
-check "default suites from the codename" grep -qx "Suites: $codename $codename-updates $codename-security" $src
-check "components from devbox.json" grep -qx 'Components: main universe' $src
-check "Signed-By the shipped key" grep -qx 'Signed-By: /etc/apt/keyrings/devbox-mirror.asc' $src
-check "mirror key installed" cmp "$work/apt/config/apt/mirror-key.asc" /etc/apt/keyrings/devbox-mirror.asc
-check_fails "stock ubuntu.sources disabled" test -e /etc/apt/sources.list.d/ubuntu.sources
-check "stock file kept as ubuntu.sources.disabled" cmp /tmp/ubuntu.sources.orig /etc/apt/sources.list.d/ubuntu.sources.disabled
-uris=$(apt-get update --print-uris 2>/dev/null | grep -oE "^'[a-z]+://[^/']+" | sort -u | tr -d "'" | paste -sd' ')
-check_eq "apt reads only the mirror" "https://nexus.example.internal" "$uris"
-out=$(tar -C "$work/apt" -cf - config | devbox apply-config 2>&1)
-check_match "apt mirror: second apply-config changes nothing" 'nothing changed' "$out"
-jq 'del(.apt)' "$work/apt/config/devbox.json" > "$work/d.json" && mv "$work/d.json" "$work/apt/config/devbox.json"
-tar -C "$work/apt" -cf - config | devbox apply-config >/dev/null 2>&1
-check_fails "mirror sources removed when apt.mirror is unset" test -e $src
-check_fails "mirror key removed" test -e /etc/apt/keyrings/devbox-mirror.asc
-check "stock ubuntu.sources restored" cmp /tmp/ubuntu.sources.orig /etc/apt/sources.list.d/ubuntu.sources
-check_fails "no .disabled copy left" test -e /etc/apt/sources.list.d/ubuntu.sources.disabled
-printf '{"distro":{"name":"DevBox"},"apt":{"mirror":{"url":"https://m.example.internal/u/","keyFile":"apt/missing.gpg"}}}\n' > "$work/apt/config/devbox.json"
-check_fails "apply-config rejects a missing mirror key file" bash -c "tar -C '$work/apt' -cf - config | devbox apply-config"
-check "stock sources untouched after the rejected config" test -e /etc/apt/sources.list.d/ubuntu.sources
-
-section "egress restriction drop-in (#56; static only: no systemd in this container)"
-mkdir -p "$work/net/config"
-printf '{"distro":{"name":"DevBox"},"network":{"egressAllow":["10.20.0.0/16","192.168.1.10","fd00:1::/64"]}}\n' > "$work/net/config/devbox.json"
-out=$(tar -C "$work/net" -cf - config | devbox apply-config 2>&1)
-check_eq "apply-config with network.egressAllow" 0 "$?"
-d=/etc/systemd/system/user-.slice.d/50-devbox-egress.conf
-check_eq "drop-in directives" "[Slice]|IPAddressDeny=any|IPAddressAllow=localhost|IPAddressAllow=10.20.0.0/16|IPAddressAllow=192.168.1.10/32|IPAddressAllow=fd00:1::/64" "$(grep -v '^#' $d | grep -v '^$' | paste -sd'|')"
-check_eq "root exemption drop-in" "[Slice]|IPAddressDeny=|IPAddressAllow=" "$(grep -v '^#' /etc/systemd/system/user-0.slice.d/60-devbox-egress-root.conf | paste -sd'|')"
-check_eq "drop-ins root-owned 644" "root:root 644" "$(stat -c '%U:%G %a' $d)"
-js=$(devbox check --json)
-check_eq "check reports the restriction as not active without systemd" fail "$(jq -r '.checks[] | select(.name == "network:egress-restriction") | .status' <<<"$js")"
-check_match "check explains why" 'NOT active' "$(jq -r '.checks[] | select(.name == "network:egress-restriction") | .detail' <<<"$js")"
-printf '{"distro":{"name":"DevBox"},"network":{"egressAllow":["not-a-cidr"]}}\n' > "$work/net/config/devbox.json"
-check_fails "apply-config rejects an invalid CIDR" bash -c "tar -C '$work/net' -cf - config | devbox apply-config"
-check "invalid config leaves the previous drop-in" test -f $d
-printf '{"distro":{"name":"DevBox"},"network":{}}\n' > "$work/net/config/devbox.json"
-tar -C "$work/net" -cf - config | devbox apply-config >/dev/null 2>&1
-check_fails "drop-in removed when egressAllow is unset" test -e $d
-check_fails "root exemption removed" test -e /etc/systemd/system/user-0.slice.d/60-devbox-egress-root.conf
-check_eq "check: egress not configured again" info "$(devbox check --json | jq -r '.checks[] | select(.name == "network:egress-restriction") | .status')"
 
 summary "oci-offline"

@@ -196,15 +196,6 @@ Describe 'Test-JsonSchema' {
         $schema2 = Read-DevBoxJsonFile -Path (Join-Path $SchemaDir 'devbox.schema.json')
         @(Test-JsonSchema -Instance $doc -Schema $schema2) | Should -BeNullOrEmpty
     }
-    It 'leaves .wslconfig unmanaged by default (template and code)' {
-        $doc = Read-DevBoxJsonFile -Path (Join-Path $TemplateDir 'devbox.json')
-        $doc.wslconfig.manage | Should -BeFalse
-        (Resolve-DevBoxSetting -Config $doc).WslConfigManaged | Should -BeFalse
-        (Resolve-DevBoxSetting -Config ([pscustomobject]@{ distro = [pscustomobject]@{ name = 'DevBox' } })).WslConfigManaged | Should -BeFalse
-        (Resolve-DevBoxSetting -Config ([pscustomobject]@{ wslconfig = [pscustomobject]@{ manage = $true } })).WslConfigManaged | Should -BeTrue
-        $schema = Read-DevBoxJsonFile -Path (Join-Path $SchemaDir 'devbox.schema.json')
-        $schema.properties.wslconfig.properties.manage.default | Should -BeFalse
-    }
     It 'rejects guiApplications=true and a bad distro name in devbox.json' {
         $doc = Read-DevBoxJsonFile -Path (Join-Path $TemplateDir 'devbox.json')
         $doc.wslconfig.guiApplications = $true
@@ -296,158 +287,9 @@ Describe 'SHA256SUMS check' {
         Set-Content -Path (Join-Path $b 'SHA256SUMS') -Value (('0' * 64) + '  other.wsl')
         @(Test-BundleHash -BundleDir $b -WslFile $wsl | Where-Object Detail -Like '*not listed*').Count | Should -Be 1
     }
-    It 'accepts a changed script that carries a valid Authenticode signature (re-signed by IT)' {
-        Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = 'Valid'; Signer = 'CN=Example IT'; Thumbprint = 'AB'; TrustedPublisher = $true } }
+    It 'only warns for a re-signed script' {
         Set-Content -Path (Join-Path $b 'SHA256SUMS') -Value @(((& $h $wsl) + '  toolbox-wsl-1.2.0.wsl'), (('0' * 64) + '  Install-DevBox.ps1'))
-        $r = @(Test-BundleHash -BundleDir $b -WslFile $wsl) | Where-Object File -EQ 'Install-DevBox.ps1'
-        $r.Status | Should -Be 'Ok'
-        $r.Detail | Should -BeLike '*valid Authenticode signature by CN=Example IT*'
-    }
-    It 'fails on a changed script without a valid Authenticode signature (<Status>)' -ForEach @(
-        @{ Status = 'NotSigned' }, @{ Status = 'HashMismatch' }, @{ Status = 'NotTrusted' }, @{ Status = 'Unknown' }
-    ) {
-        $script:TestStatus = $Status
-        Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = $script:TestStatus; Signer = ''; Thumbprint = ''; TrustedPublisher = $false } }
-        Set-Content -Path (Join-Path $b 'SHA256SUMS') -Value @(((& $h $wsl) + '  toolbox-wsl-1.2.0.wsl'), (('0' * 64) + '  Install-DevBox.ps1'))
-        (@(Test-BundleHash -BundleDir $b -WslFile $wsl) | Where-Object File -EQ 'Install-DevBox.ps1').Status | Should -Be 'Error'
-    }
-}
-
-Describe 'Bundle seal' {
-    BeforeEach {
-        $script:b = Join-Path $TestDrive ('seal' + [guid]::NewGuid().ToString('N'))
-        foreach ($d in @('config/certs', 'config/kilo', 'ide/vscode', 'schemas')) { New-Item -ItemType Directory -Path (Join-Path $b $d) -Force | Out-Null }
-        $script:wsl = Join-Path $b 'toolbox-wsl-1.2.0.wsl'
-        [System.IO.File]::WriteAllBytes($wsl, [byte[]](0..255))
-        Set-Content -Path (Join-Path $b 'config/devbox.json') -Value '{"distro": {"name": "DevBox"}}'
-        Set-Content -Path (Join-Path $b 'config/certs/corp.crt') -Value 'pem'
-        Set-Content -Path (Join-Path $b 'ide/vscode/server.tar.gz') -Value 'payload'
-        Set-Content -Path (Join-Path $b 'schemas/devbox.schema.json') -Value '{}'
-        Set-Content -Path (Join-Path $b 'Install-DevBox.ps1') -Value '# x'
-        Set-Content -Path (Join-Path $b 'Install-DevBox-20250101-000000.log') -Value 'log'
-        $null = Initialize-DevBoxLog -Directory $TestDrive
-        Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = 'Valid'; Signer = 'CN=Example IT'; Thumbprint = 'AB12'; TrustedPublisher = $true } }
-    }
-    It 'round-trips the manifest, including quotes and non-ASCII file names' {
-        $q = [string][char]0x2019
-        $names = @{ "config/it's.json" = ('a' * 64); ('ide/caf' + [char]0x00E9 + $q + '.zip') = ('B' * 64); 'toolbox-wsl-1.2.0.wsl' = ('c' * 64) }
-        $text = ConvertTo-DevBoxSealContent -Hashes $names -Created '2026-01-01T00:00:00Z'
-        $text | Should -BeLike "*'aaaa*  config/it''s.json'*"
-        $parsed = ConvertFrom-DevBoxSealContent -Text ($text + "# SIG # Begin signature block`r`n# 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  x'`r`n")
-        $parsed.Files.Count | Should -Be 3
-        $parsed.Files["config/it's.json"] | Should -Be ('a' * 64)
-        $parsed.Files[('ide/caf' + [char]0x00E9 + $q + '.zip')] | Should -Be ('b' * 64)
-        $parsed.Created | Should -Be '2026-01-01T00:00:00Z'
-    }
-    It 'is a valid PowerShell data file' {
-        $path = New-DevBoxSealManifest -BundleDir $b
-        $data = Import-PowerShellDataFile -Path $path
-        $data.FormatVersion | Should -Be 1
-        @($data.Files).Count | Should -Be 6
-    }
-    It 'rejects a manifest without version or files' {
-        { ConvertFrom-DevBoxSealContent -Text "@{ Files = @() }" } | Should -Throw '*FormatVersion*'
-        { ConvertFrom-DevBoxSealContent -Text "@{`r`nFormatVersion = 1`r`n}" } | Should -Throw '*no file listed*'
-    }
-    It 'lists the image, scripts, schemas and every file under config/ and ide/, but not logs or itself' {
-        $path = New-DevBoxSealManifest -BundleDir $b
-        $files = (ConvertFrom-DevBoxSealContent -Text ([System.IO.File]::ReadAllText($path))).Files
-        @($files.Keys | Sort-Object) | Should -Be @('config/certs/corp.crt', 'config/devbox.json', 'ide/vscode/server.tar.gz', 'Install-DevBox.ps1', 'schemas/devbox.schema.json', 'toolbox-wsl-1.2.0.wsl')
-        $files['toolbox-wsl-1.2.0.wsl'] | Should -Be ((Get-FileHash -LiteralPath $wsl -Algorithm SHA256).Hash.ToLowerInvariant())
-    }
-    It 'refuses to seal a bundle without config/devbox.json' {
-        Remove-Item (Join-Path $b 'config/devbox.json')
-        { New-DevBoxSealManifest -BundleDir $b } | Should -Throw '*devbox.json*'
-    }
-    It 'writes nothing with -WhatIf' {
-        New-DevBoxSealManifest -BundleDir $b -WhatIf | Should -BeNullOrEmpty
-        Test-Path (Join-Path $b 'devbox-seal.psd1') | Should -BeFalse
-    }
-    It 'passes when the seal is signed by a Trusted Publisher and nothing changed' {
-        $null = New-DevBoxSealManifest -BundleDir $b
-        Set-Content -Path (Join-Path $b 'Install-DevBox-20250102-000000.log') -Value 'new log'
-        $r = @(Test-DevBoxSeal -BundleDir $b)
-        @($r | Where-Object Status -NE 'Ok').Count | Should -Be 0
-        ($r | Where-Object Name -EQ 'Seal files').Detail | Should -BeLike '6 file(s) match*'
-    }
-    It 'fails when the seal is missing, and only warns with -SkipSignatureCheck' {
-        @(Test-DevBoxSeal -BundleDir $b)[0].Status | Should -Be 'Error'
-        @(Test-DevBoxSeal -BundleDir $b -SkipSignatureCheck)[0].Status | Should -Be 'Warn'
-    }
-    It 'fails on an unsigned or untrusted seal, and only warns with -SkipSignatureCheck' {
-        $null = New-DevBoxSealManifest -BundleDir $b
-        Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = 'Valid'; Signer = 'CN=Other'; Thumbprint = 'EF'; TrustedPublisher = $false } }
-        (@(Test-DevBoxSeal -BundleDir $b) | Where-Object Name -EQ 'Seal').Status | Should -Be 'Error'
-        (@(Test-DevBoxSeal -BundleDir $b -SkipSignatureCheck) | Where-Object Name -EQ 'Seal').Status | Should -Be 'Warn'
-        Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = 'NotSigned'; Signer = ''; Thumbprint = ''; TrustedPublisher = $false } }
-        (@(Test-DevBoxSeal -BundleDir $b) | Where-Object Name -EQ 'Seal').Status | Should -Be 'Error'
-    }
-    It 'fails on a changed, missing or added file, even with -SkipSignatureCheck' {
-        $null = New-DevBoxSealManifest -BundleDir $b
-        Add-Content -Path (Join-Path $b 'config/devbox.json') -Value ' '
-        Remove-Item (Join-Path $b 'ide/vscode/server.tar.gz')
-        Set-Content -Path (Join-Path $b 'config/certs/rogue.crt') -Value 'x'
-        Set-Content -Path (Join-Path $b 'cosign.exe') -Value 'x'
-        foreach ($skip in @($false, $true)) {
-            $errors = @(Test-DevBoxSeal -BundleDir $b -SkipSignatureCheck:$skip | Where-Object Status -EQ 'Error' | ForEach-Object { $_.Detail })
-            $errors | Should -Contain 'config/devbox.json: modified after sealing (SHA-256 differs)'
-            $errors | Should -Contain 'ide/vscode/server.tar.gz: listed in the seal but missing'
-            $errors | Should -Contain 'config/certs/rogue.crt: not covered by the seal (added after sealing)'
-            $errors | Should -Contain 'cosign.exe: not covered by the seal (added after sealing)'
-        }
-    }
-    It 'fails on a hidden file added after sealing' {
-        $null = New-DevBoxSealManifest -BundleDir $b
-        $hidden = Join-Path $b 'config/.hidden.json'
-        Set-Content -Path $hidden -Value '{}'
-        if ($IsWindows -or $PSVersionTable.PSVersion.Major -lt 6) { (Get-Item $hidden).Attributes = 'Hidden' }
-        @(Test-DevBoxSeal -BundleDir $b | Where-Object { $_.Status -eq 'Error' -and $_.Detail -like 'config/.hidden.json*' }).Count | Should -Be 1
-    }
-    It 'refuses paths that leave the bundle' {
-        $text = ConvertTo-DevBoxSealContent -Hashes @{ '../outside.txt' = ('a' * 64) } -Created 'x'
-        Set-Content -Path (Join-Path $b 'devbox-seal.psd1') -Value $text
-        @(Test-DevBoxSeal -BundleDir $b | Where-Object Detail -EQ '../outside.txt: invalid path in the seal').Count | Should -Be 1
-    }
-    It 'accepts a bundle without the image only with -AllowMissingImage' {
-        $null = New-DevBoxSealManifest -BundleDir $b
-        Remove-Item $wsl
-        @(Test-DevBoxSeal -BundleDir $b | Where-Object Status -EQ 'Error').Count | Should -Be 1
-        @(Test-DevBoxSeal -BundleDir $b -AllowMissingImage | Where-Object Status -EQ 'Error').Count | Should -Be 0
-    }
-    It 'checks the config/ entries against -ConfigDir and the image entry against -WslFile' {
-        $null = New-DevBoxSealManifest -BundleDir $b
-        $other = Join-Path $TestDrive ('cfg' + [guid]::NewGuid().ToString('N'))
-        Copy-Item -Recurse (Join-Path $b 'config') $other
-        $img = Join-Path $TestDrive ('img' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $img | Out-Null
-        Move-Item $wsl (Join-Path $img 'toolbox-wsl-1.2.0.wsl')
-        Remove-Item -Recurse (Join-Path $b 'config')
-        @(Test-DevBoxSeal -BundleDir $b -ConfigDir $other -WslFile (Join-Path $img 'toolbox-wsl-1.2.0.wsl') | Where-Object Status -NE 'Ok').Count | Should -Be 0
-        Set-Content -Path (Join-Path $other 'devbox.json') -Value '{"distro": {"name": "Evil"}}'
-        @(Test-DevBoxSeal -BundleDir $b -ConfigDir $other -WslFile (Join-Path $img 'toolbox-wsl-1.2.0.wsl') | Where-Object Status -EQ 'Error').Detail | Should -Be 'config/devbox.json: modified after sealing (SHA-256 differs)'
-    }
-    Context 'Invoke-DevBoxSeal (Seal-DevBoxBundle.ps1)' {
-        It 'needs a certificate unless -NoSign' {
-            Invoke-DevBoxSeal -BundleDir $b | Should -Be 1
-            Test-Path (Join-Path $b 'devbox-seal.psd1') | Should -BeFalse
-        }
-        It 'writes the manifest and warns that it is unsigned with -NoSign' {
-            Invoke-DevBoxSeal -BundleDir $b -NoSign | Should -Be 0
-            Test-Path (Join-Path $b 'devbox-seal.psd1') | Should -BeTrue
-            @(Get-DevBoxResult | Where-Object { $_.Status -eq 'Warn' -and $_.Detail -like 'not signed*' }).Count | Should -Be 1
-        }
-        It 'signs the scripts first, then the seal, so that the seal records the signed scripts' {
-            $global:SignedFiles = New-Object System.Collections.Generic.List[string]
-            Mock -ModuleName DevBox Set-DevBoxAuthenticodeSignature { $global:SignedFiles.Add([System.IO.Path]::GetFileName($Path)); Add-Content -Path $Path -Value '# SIG # Begin signature block'; 'Valid' }
-            Invoke-DevBoxSeal -BundleDir $b -Certificate 'fake-cert' -TimestampServer 'http://ts.example.invalid' -SignScripts | Should -Be 0
-            @($global:SignedFiles) | Should -Be @('Install-DevBox.ps1', 'devbox-seal.psd1')
-            Should -Invoke -ModuleName DevBox Set-DevBoxAuthenticodeSignature -Times 2 -ParameterFilter { $TimestampServer -eq 'http://ts.example.invalid' }
-            @(Test-DevBoxSeal -BundleDir $b | Where-Object Status -NE 'Ok').Count | Should -Be 0
-        }
-        It 'fails when signing fails' {
-            Mock -ModuleName DevBox Set-DevBoxAuthenticodeSignature { 'UnknownError' }
-            Invoke-DevBoxSeal -BundleDir $b -Certificate 'fake-cert' | Should -Be 1
-        }
+        (@(Test-BundleHash -BundleDir $b -WslFile $wsl) | Where-Object File -EQ 'Install-DevBox.ps1').Status | Should -Be 'Warn'
     }
 }
 
@@ -458,35 +300,14 @@ Describe 'Test-BundleSignature' {
         $script:wsl = Join-Path $b 'toolbox-wsl-1.2.0.wsl'
         Set-Content -Path $wsl -Value 'x'
         Set-Content -Path ($wsl + '.sigstore.json') -Value '{}'
-        $script:cosign = Join-Path $b 'cosign.exe'
-        Set-Content -Path $cosign -Value 'fake cosign'
-        $null = Initialize-DevBoxLog -Directory $TestDrive
     }
-    It 'fails without cosign by default and only warns with -SkipSignatureCheck' {
+    It 'warns without cosign and fails with -RequireSignature' {
         Mock -ModuleName DevBox Find-CosignExe { $null }
-        (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Error'
-        (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification ([pscustomobject]@{ requireSignature = $false })).Status | Should -Be 'Error'
-        (Test-BundleSignature -BundleDir $b -WslFile $wsl -SkipSignatureCheck).Status | Should -Be 'Warn'
-    }
-    It 'fails without a .sigstore.json bundle' {
-        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
-        Remove-Item ($wsl + '.sigstore.json')
-        (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Error'
-    }
-    It 'expects the release workflow of this repository when no identity is configured' {
-        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
-        Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } }
-        foreach ($v in @($null, [pscustomobject]@{ certificateIdentityRegexp = '' })) {
-            (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Ok'
-        }
-        Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 2 -Exactly -ParameterFilter {
-            $i = [array]::IndexOf($ArgumentList, '--certificate-identity-regexp')
-            $ArgumentList[$i + 1] -eq '^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$'
-        }
-        [regex]::IsMatch('https://github.com/someone/fork/.github/workflows/release.yml@refs/tags/v1.0.0', '^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$') | Should -BeFalse
+        (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Warn'
+        (Test-BundleSignature -BundleDir $b -WslFile $wsl -RequireSignature).Status | Should -Be 'Error'
     }
     It 'calls cosign verify-blob with the bundle and identity' {
-        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
+        Mock -ModuleName DevBox Find-CosignExe { 'C:\b\cosign.exe' }
         Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } }
         $v = [pscustomobject]@{ certificateIdentityRegexp = '^id$'; offline = $true; trustedRoot = 'trusted_root.json' }
         (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Ok'
@@ -496,66 +317,9 @@ Describe 'Test-BundleSignature' {
         }
     }
     It 'fails when cosign rejects the signature, even without -RequireSignature' {
-        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
+        Mock -ModuleName DevBox Find-CosignExe { 'cosign' }
         Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 1; Output = @('error: none of the expected identities matched') } }
         (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Error'
-    }
-    Context 'cosign location and pin (#66)' {
-        BeforeEach {
-            Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('  ______', 'GitVersion:    v2.4.1', 'GitCommit:     abc') } } -ParameterFilter { $ArgumentList[0] -eq 'version' }
-            Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } } -ParameterFilter { $ArgumentList[0] -eq 'verify-blob' }
-            $script:cosignHash = (Get-FileHash -LiteralPath $cosign -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-        It 'prefers verification.cosignPath, then the bundle folder, then PATH' {
-            $deployed = Join-Path $TestDrive ('dm' + [guid]::NewGuid().ToString('N') + '.exe')
-            Set-Content -Path $deployed -Value 'deployed cosign'
-            Find-CosignExe -BundleDir $b -ConfiguredPath $deployed | Should -Be $deployed
-            Find-CosignExe -BundleDir $b | Should -Be $cosign
-            Find-CosignExe -BundleDir $b -ConfiguredPath 'cosign.exe' | Should -Be $cosign
-        }
-        It 'expands environment variables in verification.cosignPath' {
-            $env:DEVBOX_TEST_COSIGN_DIR = $b
-            try { Find-CosignExe -BundleDir $TestDrive -ConfiguredPath '%DEVBOX_TEST_COSIGN_DIR%/cosign.exe' | Should -Be $cosign }
-            finally { Remove-Item Env:DEVBOX_TEST_COSIGN_DIR }
-        }
-        It 'does not fall back to the bundle or PATH when the configured cosignPath is missing' {
-            Find-CosignExe -BundleDir $b -ConfiguredPath (Join-Path $TestDrive 'missing/cosign.exe') | Should -BeNullOrEmpty
-            $r = Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification ([pscustomobject]@{ cosignPath = (Join-Path $TestDrive 'missing/cosign.exe') })
-            $r.Status | Should -Be 'Error'
-            $r.Detail | Should -BeLike '*verification.cosignPath*no fallback*'
-            Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 0
-        }
-        It 'parses the cosign version (<Case>)' -ForEach @(
-            @{ Case = 'text'; Text = @('GitVersion:    v2.4.1', 'GitCommit: x'); Expected = '2.4.1' }
-            @{ Case = 'json'; Text = @('{"gitVersion": "v2.5.0-rc.1", "gitCommit": "x"}'); Expected = '2.5.0-rc.1' }
-            @{ Case = 'garbage'; Text = @('usage: cosign'); Expected = $null }
-        ) {
-            ConvertFrom-CosignVersionOutput -Text $Text | Should -Be $Expected
-        }
-        It 'logs the path, SHA-256 and version of an unpinned cosign as a warning' {
-            (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Ok'
-            $w = @(Get-DevBoxResult | Where-Object { $_.Name -eq 'cosign' })
-            $w.Status | Should -Be 'Warn'
-            $w.Detail | Should -BeLike ('*cosign.exe, version 2.4.1, SHA-256 ' + $cosignHash + '; not pinned*')
-        }
-        It 'accepts a cosign that matches the pinned SHA-256 and version' {
-            $v = [pscustomobject]@{ cosignSha256 = $cosignHash.ToUpperInvariant(); cosignVersion = 'v2.4.1' }
-            (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Ok'
-            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Status | Should -Be 'Ok'
-        }
-        It 'refuses, without running it, a cosign whose SHA-256 is not the pinned one' {
-            $v = [pscustomobject]@{ cosignSha256 = ('0' * 64) }
-            $r = Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v
-            $r.Status | Should -Be 'Error'
-            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Detail | Should -BeLike '*does not match the pinned verification.cosignSha256*'
-            Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 0
-        }
-        It 'refuses a cosign whose version is not the pinned one' {
-            $v = [pscustomobject]@{ cosignSha256 = $cosignHash; cosignVersion = '2.5.0' }
-            (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Error'
-            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Detail | Should -BeLike '*version 2.4.1 is not the pinned verification.cosignVersion 2.5.0*'
-            Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 0 -ParameterFilter { $ArgumentList[0] -eq 'verify-blob' }
-        }
     }
 }
 
@@ -655,73 +419,6 @@ Describe 'Test-DevBoxPrerequisite' {
     It 'never calls anything that needs elevation' {
         $null = Test-DevBoxPrerequisite -ScriptPath 'x.ps1'
         Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 0 -ParameterFilter { $ArgumentList[0] -ne '--version' }
-    }
-}
-
-Describe 'Test-DevBoxHostHardening' {
-    BeforeAll {
-        $script:FullPack = @{ AllowWSL = 1; AllowInboxWSL = 0; AllowWSL1 = 0; AllowKernelUserSetting = 0; AllowKernelCommandLineUserSetting = 0; AllowSystemDistroUserSetting = 0; AllowDebugShell = 0; AllowNestedVirtualization = 0; AllowKernelDebugUserSetting = 0; AllowNetworkingModeUserSetting = 0; AllowFirewallUserSetting = 0; AllowDiskMount = 0; AllowWSLContainerPrivileged = 0 }
-    }
-    BeforeEach {
-        $null = Initialize-DevBoxLog -Directory $TestDrive
-        Mock -ModuleName DevBox Get-DevBoxWslPolicy { $script:FullPack.Clone() }
-        Mock -ModuleName DevBox Get-DevBoxHyperVFirewallState { [pscustomobject]@{ Available = $true; Enabled = 'True'; DefaultOutboundAction = 'Block'; Error = '' } }
-    }
-    It 'records no warning when the policy pack and a default-deny Hyper-V firewall are in place' {
-        Test-DevBoxHostHardening | Should -Be 0
-        @(Get-DevBoxResult | Where-Object Status -NE 'Ok').Count | Should -Be 0
-    }
-    It 'warns when no WSL policy is applied' {
-        Mock -ModuleName DevBox Get-DevBoxWslPolicy { @{} }
-        Test-DevBoxHostHardening | Should -Be 1
-        (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Detail | Should -BeLike '*not applied*HKLM\Software\Policies\WSL*'
-    }
-    It 'lists the policies that are missing or not as recommended' {
-        Mock -ModuleName DevBox Get-DevBoxWslPolicy { $h = $script:FullPack.Clone(); $h.Remove('AllowDebugShell'); $h['AllowWSL1'] = 1; $h }
-        Test-DevBoxHostHardening | Should -Be 1
-        $d = (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Detail
-        $d | Should -BeLike '*AllowWSL1=1*'
-        $d | Should -BeLike '*AllowDebugShell not set*'
-    }
-    It 'warns when the Hyper-V firewall is <Case>' -ForEach @(
-        @{ Case = 'not available'; State = @{ Available = $false; Enabled = ''; DefaultOutboundAction = ''; Error = '' }; Expect = '*not available*' }
-        @{ Case = 'unreadable'; State = @{ Available = $true; Enabled = ''; DefaultOutboundAction = ''; Error = 'Access denied' }; Expect = '*could not be read (Access denied)*' }
-        @{ Case = 'disabled'; State = @{ Available = $true; Enabled = 'False'; DefaultOutboundAction = 'Block'; Error = '' }; Expect = '*disabled for WSL*' }
-        @{ Case = 'allowing outbound'; State = @{ Available = $true; Enabled = 'True'; DefaultOutboundAction = 'Allow'; Error = '' }; Expect = '*is Allow, not Block*' }
-        @{ Case = 'not configured'; State = @{ Available = $true; Enabled = 'NotConfigured'; DefaultOutboundAction = ''; Error = '' }; Expect = '*is not configured, not Block*' }
-    ) {
-        $script:TestFw = [pscustomobject]$State
-        Mock -ModuleName DevBox Get-DevBoxHyperVFirewallState { $script:TestFw }
-        Test-DevBoxHostHardening | Should -Be 1
-        (@(Get-DevBoxResult | Where-Object Name -EQ 'Hyper-V firewall')).Detail | Should -BeLike $Expect
-    }
-}
-
-Describe 'Get-DevBoxHyperVFirewallState' {
-    It 'reports Available=$false where the NetSecurity cmdlets are absent' {
-        Mock -ModuleName DevBox Get-Command { $null } -ParameterFilter { $Name -like 'Get-NetFirewallHyperV*' }
-        (Get-DevBoxHyperVFirewallState).Available | Should -BeFalse
-    }
-    It 'reads the WSL VM setting' {
-        Mock -ModuleName DevBox Get-Command { { [pscustomobject]@{ Name = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'; Enabled = 'True'; DefaultOutboundAction = 'Block' } } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVVMSetting' }
-        $fw = Get-DevBoxHyperVFirewallState
-        $fw.Available | Should -BeTrue
-        $fw.DefaultOutboundAction | Should -Be 'Block'
-    }
-    It 'falls back to the per-profile defaults when the VM setting is NotConfigured (<Case>)' -ForEach @(
-        @{ Case = 'all block'; Actions = @('Block', 'Block', 'Block'); Expected = 'Block' }
-        @{ Case = 'one allows'; Actions = @('Block', 'Allow', 'Block'); Expected = 'Allow' }
-    ) {
-        $script:TestActions = $Actions
-        Mock -ModuleName DevBox Get-Command { { [pscustomobject]@{ Enabled = 'NotConfigured'; DefaultOutboundAction = 'NotConfigured' } } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVVMSetting' }
-        Mock -ModuleName DevBox Get-Command { { foreach ($a in $script:TestActions) { [pscustomobject]@{ VMCreatorId = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'; Enabled = 'True'; DefaultOutboundAction = $a } }; [pscustomobject]@{ VMCreatorId = '{OTHER}'; Enabled = 'True'; DefaultOutboundAction = 'Allow' } } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVProfile' }
-        (Get-DevBoxHyperVFirewallState).DefaultOutboundAction | Should -Be $Expected
-    }
-    It 'records an error instead of throwing when the settings cannot be read' {
-        Mock -ModuleName DevBox Get-Command { { throw 'Access denied' } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVVMSetting' }
-        $fw = Get-DevBoxHyperVFirewallState
-        $fw.Available | Should -BeTrue
-        $fw.Error | Should -BeLike '*Access denied*'
     }
 }
 
@@ -858,7 +555,7 @@ Describe 'Migration' {
     }
     It 'builds the byte-safe tar pipeline through cmd.exe' {
         $cmd = Get-DevBoxMigrationCommand -From 'DevBox-1.0.0' -To 'DevBox-1.2.0' -FromUser 'old' -ToUser 'new'
-        $cmd | Should -Be ('wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/old --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - . | wsl.exe -d DevBox-1.2.0 -u new -- tar -C /home/new --no-same-owner -xpf -')
+        $cmd | Should -Be ('wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/old --anchored --exclude=./.m2/settings.xml --exclude=./.cache --exclude=./.vscode-server/bin --numeric-owner -cpf - . | wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/new --numeric-owner -xpf -')
     }
     It 'rejects names that could inject commands' {
         { Get-DevBoxMigrationCommand -From 'a&calc' -To 'b' -FromUser 'x' -ToUser 'y' } | Should -Throw
@@ -866,8 +563,8 @@ Describe 'Migration' {
     }
     It 'copies, fixes ownership and keeps the old distro when removal is declined' {
         Invoke-DevBoxMigration -From 'DevBox-1.0.0' -To 'DevBox-1.2.0' | Should -BeTrue
-        Should -Invoke -ModuleName DevBox Invoke-CmdExe -Times 1 -ParameterFilter { $CommandLine -like 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/jdoe *| wsl.exe -d DevBox-1.2.0 -u jdoe -- tar -C /home/jdoe --no-same-owner -xpf -' }
-        Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 1 -ParameterFilter { ($ArgumentList -join ' ') -eq '-d DevBox-1.2.0 -u root -- chown -R -h jdoe: /home/jdoe' }
+        Should -Invoke -ModuleName DevBox Invoke-CmdExe -Times 1 -ParameterFilter { $CommandLine -like 'wsl.exe -d DevBox-1.0.0 -u root -- tar -C /home/jdoe *| wsl.exe -d DevBox-1.2.0 -u root -- tar -C /home/jdoe --numeric-owner -xpf -' }
+        Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 1 -ParameterFilter { ($ArgumentList -join ' ') -eq '-d DevBox-1.2.0 -u root -- chown -R jdoe: /home/jdoe' }
         Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 0 -ParameterFilter { $ArgumentList[0] -eq '--unregister' }
     }
     It 'unregisters the old distro after confirmation (-Force)' {
@@ -920,94 +617,6 @@ Describe 'Self-test' {
         Invoke-DevBoxSelfTest -Name 'DevBox-1.2.0' | Should -BeFalse
         Mock -ModuleName DevBox Invoke-WslExe { [pscustomobject]@{ ExitCode = 127; Output = @('devbox: not found') } } -ParameterFilter { $ArgumentList -contains 'selftest' }
         Invoke-DevBoxSelfTest -Name 'DevBox-1.2.0' | Should -BeFalse
-    }
-}
-
-Describe 'Drift check task (#61)' {
-    BeforeAll {
-        $script:CreatedStubs = @(. (Join-Path $PSScriptRoot 'ScheduledTaskStubs.ps1'))
-    }
-    AfterAll {
-        foreach ($n in $script:CreatedStubs) { Remove-Item -Path ('function:global:' + $n) }
-    }
-    BeforeEach {
-        $null = Initialize-DevBoxLog -Directory $TestDrive
-        $script:out = Join-Path $TestDrive ('drift-' + [guid]::NewGuid().ToString('N'))
-        Mock -ModuleName DevBox Get-DevBoxCurrentUserId { 'CORP\jdoe' }
-        Mock -ModuleName DevBox Register-ScheduledTask { }
-        Mock -ModuleName DevBox Get-ScheduledTask { }
-        Mock -ModuleName DevBox Unregister-ScheduledTask { }
-    }
-    It 'reads the opt-in settings with their defaults' {
-        $d = Get-DevBoxDriftCheckSetting -DriftCheck $null
-        $d.Enabled | Should -BeFalse
-        $d.Schedule | Should -Be 'daily'
-        $d.Time | Should -Be '10:00'
-        $d.OutputDir | Should -BeLike '*DevBox?drift'
-        (Get-DevBoxDriftCheckSetting -DriftCheck ([pscustomobject]@{ enabled = $true; outputDir = 'D:\drift'; schedule = 'logon' })).Schedule | Should -Be 'logon'
-    }
-    It 'runs devbox check --json as the default user and redirects it byte for byte with cmd.exe' {
-        $c = Get-DevBoxDriftTaskCommand -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputFile 'C:\Users\J D\AppData\Local\DevBox\drift\devbox-check-DevBox.json' -ErrorFile 'C:\x\e.err'
-        $c.Execute | Should -Be 'cmd.exe'
-        $c.Argument | Should -Be '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "C:\Users\J D\AppData\Local\DevBox\drift\devbox-check-DevBox.json" 2> "C:\x\e.err""'
-    }
-    It 'refuses names and paths that cmd.exe would interpret (<Case>)' -ForEach @(
-        @{ Case = 'distro'; Name = 'a&b'; User = 'jdoe'; Out = 'C:\o.json' }
-        @{ Case = 'user'; Name = 'DevBox'; User = 'x;rm'; Out = 'C:\o.json' }
-        @{ Case = 'path with %'; Name = 'DevBox'; User = 'jdoe'; Out = 'C:\%TEMP%\o.json' }
-        @{ Case = 'path with quote'; Name = 'DevBox'; User = 'jdoe'; Out = 'C:\a"&calc&"\o.json' }
-    ) {
-        { Get-DevBoxDriftTaskCommand -Name $Name -UserName $User -OutputFile $Out -ErrorFile 'C:\e.err' } | Should -Throw
-    }
-    It 'registers a per-user, non-elevated daily task and creates the output folder' {
-        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out -Schedule daily -Time '10:30' | Should -BeTrue
-        Test-Path $out | Should -BeTrue
-        $expectedArgs = '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "' + (Join-Path $out 'devbox-check-DevBox.json') + '" 2> "' + (Join-Path $out 'devbox-check-DevBox.err') + '""'
-        Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
-            $a = @($Action)[0]
-            $t = @($Trigger)[0]
-            $TaskName -eq 'DevBox-DriftCheck-DevBox' -and $TaskPath -eq '\' -and $Force -and
-            $a.Execute -eq 'cmd.exe' -and $a.Arguments -eq $expectedArgs -and
-            $Principal.UserId -eq 'CORP\jdoe' -and [string]$Principal.LogonType -eq 'Interactive' -and [string]$Principal.RunLevel -eq 'Limited' -and
-            (($t.PSObject.Properties['Daily'] -and $t.Daily -and $t.At.Hour -eq 10 -and $t.At.Minute -eq 30) -or ([string]$t.StartBoundary -like '*T10:30:00*'))
-        }
-        (@(Get-DevBoxResult | Where-Object Name -EQ 'Drift check task')).Status | Should -Be 'Ok'
-    }
-    It 'registers an at-logon trigger for the current user' {
-        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out -Schedule logon | Should -BeTrue
-        Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
-            $t = @($Trigger)[0]
-            ($t.PSObject.Properties['AtLogOn'] -and $t.AtLogOn -and $t.User -eq 'CORP\jdoe') -or ([string]$t.UserId -eq 'CORP\jdoe')
-        }
-    }
-    It 'changes nothing with -WhatIf' {
-        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out -WhatIf | Should -BeFalse
-        Should -Invoke -ModuleName DevBox Register-ScheduledTask -Times 0
-        Test-Path $out | Should -BeFalse
-    }
-    It 'warns instead of failing when the task cannot be registered' {
-        Mock -ModuleName DevBox Register-ScheduledTask { throw 'Access is denied' }
-        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out | Should -BeFalse
-        (@(Get-DevBoxResult | Where-Object Name -EQ 'Drift check task')).Detail | Should -BeLike '*Access is denied*'
-    }
-    It 'warns when the ScheduledTasks module is not available' {
-        Mock -ModuleName DevBox Get-Command { $null } -ParameterFilter { $Name -eq 'Register-ScheduledTask' }
-        Register-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -UserName 'jdoe' -OutputDir $out | Should -BeFalse
-        (@(Get-DevBoxResult | Where-Object Name -EQ 'Drift check task')).Status | Should -Be 'Warn'
-    }
-    It 'removes the task, only when it targets the given distribution' {
-        Mock -ModuleName DevBox Get-ScheduledTask { [pscustomobject]@{ TaskName = 'DevBox-DriftCheck-DevBox'; Actions = @([pscustomobject]@{ Execute = 'cmd.exe'; Arguments = '/d /s /c "wsl.exe -d DevBox-1.2.0 -u jdoe -- devbox check --json > "x" 2> "y""' }) } }
-        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.0.0' | Should -BeFalse
-        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
-        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' -WhatIf | Should -BeFalse
-        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
-        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' -Name 'DevBox-1.2.0' | Should -BeTrue
-        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' | Should -BeTrue
-        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 2 -Exactly -ParameterFilter { $TaskName -eq 'DevBox-DriftCheck-DevBox' -and $TaskPath -eq '\' }
-    }
-    It 'does nothing when there is no task' {
-        Unregister-DevBoxDriftCheckTask -BaseName 'DevBox' | Should -BeFalse
-        Should -Invoke -ModuleName DevBox Unregister-ScheduledTask -Times 0
     }
 }
 

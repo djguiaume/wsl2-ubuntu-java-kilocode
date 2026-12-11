@@ -58,17 +58,8 @@ signed patch release of **every supported minor** is published:
   after at most 90 days ([security/README.md](../security/README.md)).
 - When no upstream fix exists, the issue documents the exposure and any mitigation (configuration,
   egress firewall, host policy) until a fix is published.
-- **Patch model: replace the image.** A security fix is delivered as a new image version (patch
-  release); installed distros are not patched in place by the project and no automatic update
-  runs inside them. Fixes reach the developers when IT distributes the new bundle and the
-  installer installs it side by side ([upgrade.md](upgrade.md)); IT's own rollout target should
-  match these timelines, so that the 7-day and 30-day targets above hold on the developer
-  machines and not only in the release. `devbox check --json` reports the installed image version
-  of each distro ([drift-check.md](drift-check.md#machine-readable-report-check---json)) to measure it.
-- Optional, between two images: IT can point the distros to an internal Ubuntu mirror
-  (`devbox.json` `apt.mirror`, [apt-repo.md](apt-repo.md#ubuntu-archive-mirror-aptmirror)) and
-  run `apt-get upgrade` as root. This does not replace the image update: the next image must still
-  be installed within the targets above.
+- Fixes reach the developers when IT distributes the new bundle; IT's own rollout target should
+  match these timelines.
 
 ## End of life
 

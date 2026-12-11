@@ -12,8 +12,11 @@ if (-not (Test-Path $Path)) {
     return
 }
 
-# PSScriptAnalyzer pinned by version and .nupkg SHA-256 (ci/tools.env).
-& (Join-Path $PSScriptRoot 'Install-PinnedModule.ps1') -Name PSScriptAnalyzer -Key PSSCRIPTANALYZER
+$version = & (Join-Path $PSScriptRoot 'Get-ToolVersion.ps1') -Key 'PSSCRIPTANALYZER_VERSION'
+if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq [version]$version })) {
+    Install-Module -Name PSScriptAnalyzer -RequiredVersion $version -Repository PSGallery -Scope CurrentUser -Force
+}
+Import-Module PSScriptAnalyzer -RequiredVersion $version -Force
 
 $params = @{ Path = $Path; Recurse = $true; Severity = @('Error', 'Warning') }
 $settings = Join-Path $Path 'PSScriptAnalyzerSettings.psd1'

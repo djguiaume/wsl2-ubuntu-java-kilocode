@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to rescan, e.g. v1.2.3 (default: the newest release, pre-releases included)'
+        description: 'Release tag to rescan, e.g. v1.2.3 (default: the latest release)'
         required: false
         type: string
 
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   rescan:
     name: Rescan the latest release
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read   # download release assets
@@ -53,8 +53,7 @@ jobs:
         run: |
           tag="${INPUT_TAG:-}"
           if [ -z "${tag}" ]; then
-            # Newest published release, pre-releases included (0.x releases are pre-releases).
-            tag="$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')"
+            tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName)"
           fi
           if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::'${tag}' is not a release tag"; exit 1

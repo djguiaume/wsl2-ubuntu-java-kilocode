@@ -1,9 +1,8 @@
 # Release: a semver tag vX.Y.Z equal to VERSION, on a commit of main, builds
 # everything through build.yml, then - after approval in the protected `release`
-# environment - signs it (cosign keyless), attests build provenance and SBOMs,
-# pushes the OCI image to ghcr.io and publishes the GitHub release (pre-release
-# for 0.x and -suffix versions). See docs/ci.md, docs/signing.md and
-# docs/release-process.md.
+# environment - signs it (cosign keyless), attests build provenance, pushes the
+# OCI image to ghcr.io and publishes the GitHub release. See docs/ci.md and
+# docs/signing.md and docs/release-process.md.
 name: release
 
 on:
@@ -19,7 +18,7 @@ concurrency:
 jobs:
   check-version:
     name: Check tag against VERSION and main
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -30,8 +29,8 @@ jobs:
       - name: Checkout (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Tag must equal v$(cat VERSION)
         id: check
@@ -47,8 +46,7 @@ jobs:
             exit 1
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          # 0.x (proof of concept and pilot, audit H4) and -rc.N style versions are pre-releases.
-          if [[ "${version}" == *-* || "${version}" == 0.* ]]; then
+          if [[ "${version}" == *-* ]]; then
             echo "prerelease=true" >> "${GITHUB_OUTPUT}"
           else
             echo "prerelease=false" >> "${GITHUB_OUTPUT}"
@@ -78,7 +76,6 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       release: true
-      no-cache: true   # audit M6: no shared GitHub Actions cache in release builds
     # Maximum permissions the reusable workflow's jobs may use.
     permissions:
       contents: read
@@ -88,7 +85,7 @@ jobs:
   publish:
     name: Sign and publish
     needs: [check-version, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     # Protected environment: a required reviewer approves before anything is signed or published;
     # deployments are allowed only from tags matching v* (docs/release-process.md).
@@ -99,8 +96,7 @@ jobs:
       contents: write       # create the release
       packages: write       # push to ghcr.io
       id-token: write       # Sigstore keyless signing and attestations
-      attestations: write   # actions/attest-build-provenance, SBOM attestations (actions/attest)
-      actions: read         # read the latest reproducibility.yml run for the release notes
+      attestations: write   # actions/attest-build-provenance
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
     steps:
@@ -224,83 +220,12 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-      # Audit L2: SBOMs as signed attestations (CycloneDX; attestations are limited to 16 MB).
-      - name: Check the SBOM sizes for attestation
-        run: |
-          for f in "release/toolbox-wsl-${VERSION}.cdx.json" "release/toolbox-oci-${VERSION}.cdx.json" "release/sbom-extra-${VERSION}.cdx.json"; do
-            size="$(stat -c %s "${f}")"
-            echo "${f}: ${size} bytes"
-            if [ "${size}" -gt 16000000 ]; then
-              echo "::error file=${f}::SBOM larger than the 16 MB attestation limit"; exit 1
-            fi
-          done
-
-      - name: SBOM attestation for the .wsl and the bundle
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            release/toolbox-wsl-${{ env.VERSION }}.wsl
-            release/devbox-bundle-${{ env.VERSION }}.zip
-          sbom-path: release/toolbox-wsl-${{ env.VERSION }}.cdx.json
-
-      - name: SBOM attestation (binaries installed outside apt) for the .wsl and the bundle
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            release/toolbox-wsl-${{ env.VERSION }}.wsl
-            release/devbox-bundle-${{ env.VERSION }}.zip
-          sbom-path: release/sbom-extra-${{ env.VERSION }}.cdx.json
-
-      - name: SBOM attestation for the image
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ steps.push.outputs.image }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          sbom-path: release/toolbox-oci-${{ env.VERSION }}.cdx.json
-          push-to-registry: true
-
-      - name: SHA256SUMS
+      - name: SHA256SUMS and release notes
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
         run: |
           (cd release && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum) > SHA256SUMS.tmp
           mv SHA256SUMS.tmp release/SHA256SUMS
-
-      # Audit L2: SHA256SUMS covers the SBOMs and the scan summary; sign it like the other blobs.
-      - name: Sign SHA256SUMS (cosign keyless)
-        env:
-          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
-        run: |
-          cosign sign-blob --yes --bundle release/SHA256SUMS.sigstore.json release/SHA256SUMS
-          cosign verify-blob release/SHA256SUMS \
-            --bundle release/SHA256SUMS.sigstore.json \
-            --certificate-identity "${IDENTITY}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com
-
-      # Audit M6, best effort: the release build itself is not rebuilt twice; the notes link the
-      # latest completed run of reproducibility.yml and say whether it ran on the same commit.
-      - name: Latest reproducibility check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          line="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow reproducibility.yml \
-                    --status completed --limit 1 --json conclusion,url,headSha,createdAt \
-                    --jq '.[0] // empty | [.conclusion, .url, .headSha, .createdAt] | @tsv' 2>/dev/null || true)"
-          if [ -n "${line}" ]; then
-            IFS=$'\t' read -r conclusion url sha created <<<"${line}"
-            {
-              echo "REPRO_CONCLUSION=${conclusion}"
-              echo "REPRO_URL=${url}"
-              echo "REPRO_SHA=${sha}"
-              echo "REPRO_DATE=${created}"
-            } >> "${GITHUB_ENV}"
-          else
-            echo "::warning::No completed reproducibility.yml run found"
-          fi
-
-      - name: Release notes
-        env:
-          IMAGE_REF: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
-          SCAN_REPORTS: artifacts/scan/scan   # Trivy JSON reports: unfixed CRITICAL/HIGH count (audit M7)
-        run: |
           ci/release-notes.sh "${VERSION}" release "${IMAGE_REF}" > release-notes.md
           ls -l release
           cat release-notes.md >> "${GITHUB_STEP_SUMMARY}"

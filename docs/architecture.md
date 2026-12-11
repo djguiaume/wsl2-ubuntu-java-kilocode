@@ -57,7 +57,7 @@ commands. All of them exist in the image and are testable in a plain Linux conta
 | Command | Runs as | Purpose |
 |---------|---------|---------|
 | `devbox version` | any | Prints the content of `/etc/devbox-release` |
-| `devbox apply-config` | root | Reads a tar of the bundle `config/` folder (and optional `ide/`) on **stdin** and applies it: certs into the system store and every JDK truststore, Maven settings into `/etc/maven/settings.xml` (and `~/.m2` of the default user), Kilo files into `/etc/kilo/`, proxy, optional apt mirror and egress restriction from `devbox.json`. Idempotent. Files in the user's home are written as that user and never through a symbolic link. |
+| `devbox apply-config` | root | Reads a tar of the bundle `config/` folder (and optional `ide/`) on **stdin** and applies it: certs into the system store and every JDK truststore, Maven settings into `/etc/maven/settings.xml` (and `~/.m2` of the default user), Kilo files into `/etc/kilo/`. Idempotent. |
 | `devbox set-secret <name>` | root | Reads a secret value on stdin and stores it in `/etc/kilo/secrets/<name>` readable only by the default user (e.g. the LLM API key) |
 | `devbox create-user <name>` | root | Creates the non-root default user, sets it in `/etc/wsl.conf` `[user] default=`, locks root login |
 | `devbox check [--json]` | any | Isolation drift check against the baseline (mounts, interop, Windows PATH, wsl.conf keys) |
@@ -65,8 +65,7 @@ commands. All of them exist in the image and are testable in a plain Linux conta
 | `jdk use <8\|17\|21>` / `jdk list` | any | JDK switcher (sourced shell function + `update-alternatives`) |
 
 Exit code is 0 on success, non-zero on failure. `--json` prints one JSON object
-`{"schemaVersion": 1, "ok": bool, "status", "image", "hostname", "timestamp", ..., "checks": [{"name", "ok", "status", "detail"}]}`
-([drift-check.md](drift-check.md#machine-readable-report-check---json)).
+`{"ok": bool, "checks": [{"name", "ok", "detail"}]}`.
 
 ## Fixed paths inside the distro
 
@@ -78,9 +77,6 @@ Exit code is 0 on success, non-zero on failure. `--json` prints one JSON object
 - `/usr/lib/devbox/` — implementation of the `devbox` command
 
 ## Isolation baseline (`/etc/wsl.conf`)
-
-A per-distro configuration baseline, not a security boundary against the Windows user; see
-[threat-model.md](threat-model.md).
 
 ```
 [boot]

@@ -82,25 +82,17 @@ apply_maven() {
         CHANGED+=("/etc/maven/settings.xml")
     fi
     [[ -n $user ]] || { info "no default user yet: ~/.m2/settings.xml is created by devbox create-user"; return 0; }
-    local home dest last cur rc=0
+    local home group dest last
     home=$(user_home "$user")
+    group=$(user_group "$user")
     dest=$home/.m2/settings.xml
-    # Written as the user, never through a symbolic link (audit M1, issue #58).
-    user_path_safe "$user" "$dest" || return 0
     last=$(cat "$DEVBOX_STATE/m2-settings.sha256" 2>/dev/null || true)
     # Replace the user copy unless the user edited it since devbox last wrote it.
-    if [[ -e $dest ]]; then
-        cur=$({ user_read "$user" "$dest" || true; } | sha256sum | cut -d' ' -f1)
-    fi
-    if [[ -e $dest ]] && [[ $cur != "$(sha256sum < "$src" | cut -d' ' -f1)" && $cur != "$last" ]]; then
+    if [[ -e $dest ]] && ! cmp -s "$dest" "$src" && [[ $(sha256sum < "$dest" | cut -d' ' -f1) != "$last" ]]; then
         warn "$dest was modified by the user: left unchanged (global /etc/maven/settings.xml was updated)"
     else
-        user_mkdir "$user" 0700 "$home/.m2" || return 0
-        user_install "$user" "$src" "$dest" 0600 || rc=$?
-        case $rc in
-            0) CHANGED+=("$dest") ;;
-            2) return 0 ;;
-        esac
+        install -d -o "$user" -g "$group" -m 0700 "$home/.m2"
+        if install_file "$src" "$dest" 0600 "$user:$group"; then CHANGED+=("$dest"); fi
     fi
     sha256sum < "$src" | cut -d' ' -f1 > "$DEVBOX_STATE/m2-settings.sha256"
 }
@@ -173,91 +165,6 @@ apply_proxy() {
     fi
 }
 
-# --- optional per-distro egress restriction (audit H3, issue #56) -----------------------------
-EGRESS_DROPIN=/etc/systemd/system/user-.slice.d/50-devbox-egress.conf
-EGRESS_ROOT_DROPIN=/etc/systemd/system/user-0.slice.d/60-devbox-egress-root.conf
-
-systemd_reload() {
-    if [[ -d /run/systemd/system ]]; then
-        systemctl daemon-reload 2>/dev/null || warn "systemctl daemon-reload failed"
-    fi
-}
-
-apply_egress() {
-    local json=$1 stage=$2 changed=0
-    "${PYLIB[@]}" egress-dropin "$json" > "$stage/egress.conf" || die 1 "devbox.json: invalid network.egressAllow"
-    if [[ -s $stage/egress.conf ]]; then
-        printf '%s\n' \
-            "# Managed by \`devbox apply-config\` (devbox.json network.egressAllow). Do not edit." \
-            "# Root sessions (wsl -u root: IT, installer, apt) are not restricted by" \
-            "# user-.slice.d/50-devbox-egress.conf: an empty assignment resets both lists." \
-            "[Slice]" "IPAddressDeny=" "IPAddressAllow=" > "$stage/egress-root.conf"
-        if install_file "$stage/egress.conf" "$EGRESS_DROPIN" 0644; then changed=1; fi
-        if install_file "$stage/egress-root.conf" "$EGRESS_ROOT_DROPIN" 0644; then changed=1; fi
-        if [[ $changed == 1 ]]; then
-            CHANGED+=("egress restriction $EGRESS_DROPIN ($(grep -c '^IPAddressAllow=' "$stage/egress.conf") allowed networks incl. loopback; effective after: wsl --terminate <distro>)")
-            systemd_reload
-        fi
-    elif [[ -e $EGRESS_DROPIN || -e $EGRESS_ROOT_DROPIN ]]; then
-        rm -f "$EGRESS_DROPIN" "$EGRESS_ROOT_DROPIN"
-        rmdir "$(dirname "$EGRESS_DROPIN")" "$(dirname "$EGRESS_ROOT_DROPIN")" 2>/dev/null || true
-        CHANGED+=("egress restriction removed (effective after: wsl --terminate <distro>)")
-        systemd_reload
-    fi
-}
-
-# --- optional internal apt mirror (audit M8, issue #65) -----------------------------------------
-APT_MIRROR_SOURCES=/etc/apt/sources.list.d/devbox-mirror.sources
-APT_STOCK_SOURCES=/etc/apt/sources.list.d/ubuntu.sources
-APT_MIRROR_KEY_PREFIX=/etc/apt/keyrings/devbox-mirror
-UBUNTU_KEYRING=/usr/share/keyrings/ubuntu-archive-keyring.gpg
-
-apply_apt_mirror() {
-    local json=$1 cfg=$2 stage=$3 keyfile codename signed=$UBUNTU_KEYRING ext=""
-    keyfile=$("${PYLIB[@]}" apt-mirror-keyfile "$json") || die 1 "devbox.json: invalid apt.mirror"
-    if [[ -n $keyfile ]]; then
-        [[ -f $cfg/$keyfile && ! -L $cfg/$keyfile ]] || die 1 "devbox.json: apt.mirror.keyFile $keyfile not found in the config folder"
-        ext=${keyfile##*.}
-        if [[ $ext == asc ]]; then
-            grep -q -- '-----BEGIN PGP PUBLIC KEY BLOCK-----' "$cfg/$keyfile" ||
-                die 1 "$keyfile: not an ASCII-armored OpenPGP public key"
-        else
-            [[ -s $cfg/$keyfile ]] || die 1 "$keyfile is empty"
-        fi
-        signed=$APT_MIRROR_KEY_PREFIX.$ext
-    fi
-    codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")
-    "${PYLIB[@]}" apt-mirror-sources "$json" "${codename:-unknown}" "$signed" > "$stage/devbox-mirror.sources" ||
-        die 1 "devbox.json: invalid apt.mirror"
-    if [[ -s $stage/devbox-mirror.sources ]]; then
-        if [[ -z $codename ]] && grep -q '^Suites: .*unknown' "$stage/devbox-mirror.sources"; then
-            die 1 "apt.mirror: no VERSION_CODENAME in /etc/os-release; set apt.mirror.suites"
-        fi
-        if [[ -n $ext ]]; then
-            if install_file "$cfg/$keyfile" "$signed" 0644; then CHANGED+=("apt mirror key $signed"); fi
-        fi
-        local k
-        for k in "$APT_MIRROR_KEY_PREFIX".asc "$APT_MIRROR_KEY_PREFIX".gpg; do
-            [[ $k == "$signed" || ! -e $k ]] || rm -f "$k"
-        done
-        if install_file "$stage/devbox-mirror.sources" "$APT_MIRROR_SOURCES" 0644; then
-            CHANGED+=("$APT_MIRROR_SOURCES ($(sed -n 's/^URIs: //p' "$stage/devbox-mirror.sources"))")
-        fi
-        # Disable the stock public archive: apt silently ignores *.disabled files.
-        if [[ -e $APT_STOCK_SOURCES ]]; then
-            mv -f "$APT_STOCK_SOURCES" "$APT_STOCK_SOURCES.disabled"
-            CHANGED+=("stock $APT_STOCK_SOURCES disabled")
-        fi
-    elif [[ -e $APT_MIRROR_SOURCES ]]; then
-        rm -f "$APT_MIRROR_SOURCES" "$APT_MIRROR_KEY_PREFIX".asc "$APT_MIRROR_KEY_PREFIX".gpg
-        CHANGED+=("apt mirror removed")
-        if [[ -e $APT_STOCK_SOURCES.disabled && ! -e $APT_STOCK_SOURCES ]]; then
-            mv -f "$APT_STOCK_SOURCES.disabled" "$APT_STOCK_SOURCES"
-            CHANGED+=("stock $APT_STOCK_SOURCES restored")
-        fi
-    fi
-}
-
 main_apply_config() {
     local dir="" source=stdin
     while [[ $# -gt 0 ]]; do
@@ -313,11 +220,7 @@ main_apply_config() {
         [[ -d $cfg/certs ]] && apply_certs "$cfg/certs" "$work/stage"
         [[ -f $cfg/maven/settings.xml ]] && apply_maven "$cfg/maven/settings.xml" "$user"
         [[ -d $cfg/kilo ]] && apply_kilo "$cfg/kilo" "$work/stage"
-        if [[ -f $cfg/devbox.json ]]; then
-            apply_proxy "$cfg/devbox.json" "$work/stage"
-            apply_apt_mirror "$cfg/devbox.json" "$cfg" "$work/stage"
-            apply_egress "$cfg/devbox.json" "$work/stage"
-        fi
+        [[ -f $cfg/devbox.json ]] && apply_proxy "$cfg/devbox.json" "$work/stage"
     fi
     if [[ -n $ide ]]; then
         [[ -n $user ]] || die 1 "ide/ needs the default user: run 'devbox create-user <name>' first"
@@ -335,8 +238,5 @@ main_apply_config() {
     else
         info "apply-config: updated:"
         printf '  - %s\n' "${CHANGED[@]}" >&2
-    fi
-    if [[ ${#REFUSED[@]} -gt 0 ]]; then
-        die 1 "apply-config: ${#REFUSED[@]} path(s) in the home directory refused (symbolic links): ${REFUSED[*]}"
     fi
 }

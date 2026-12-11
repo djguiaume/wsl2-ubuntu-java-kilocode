@@ -3,9 +3,7 @@
 Recommended Windows host policies for machines that run the DevBox distro in restricted
 enterprise environments. They complement the in-distro isolation baseline
 (`/etc/wsl.conf`, see [architecture.md](architecture.md#isolation-baseline-etcwslconf)) and the
-drift check (`devbox check`, #33). The [threat model](threat-model.md) explains why these host
-controls are prerequisites in restricted enterprise environments: the in-distro baseline alone
-does not filter the network and cannot be enforced against the Windows user.
+drift check (`devbox check`, #33).
 
 Scope and limits:
 
@@ -86,44 +84,6 @@ Keep `.wslconfig` `firewall=true` (locked by `FirewallUserSettingConfigurable`).
 depends on the proxy design; **needs validation on a real machine**. This is the control that
 makes Kilo's optional outbound calls harmless even if a user unsets the `KILO_*` variables
 ([kilo-cli.md](poc/kilo-cli.md)).
-
-### Per-distro egress restriction (devbox.json network.egressAllow)
-
-> **UNTESTED on the WSL2 kernel.** Validated only as generated files and with
-> `systemd-analyze verify`, not on a real WSL2 distro. It needs systemd (the WSL image enables
-> it), the unified cgroup v2 hierarchy and cgroup BPF programs (`CONFIG_CGROUP_BPF`) in the
-> Microsoft kernel. When one of them is missing, systemd silently skips the filter. Run
-> `devbox check` and test a blocked connection before relying on it.
-
-The Hyper-V firewall above applies to the whole WSL virtual machine, so it also applies to every
-other distro of the user. As a complement, IT can restrict the egress of this distro only by
-setting `network.egressAllow` in `devbox.json` (opt-in, off by default,
-[config-templates/README.md](../config-templates/README.md#network)):
-
-```json
-"network": { "egressAllow": ["10.0.0.10/32", "10.0.20.0/24", "10.255.255.254/32"] }
-```
-
-List the proxy, the LLM gateway, the Maven and apt repository managers and the DNS resolver of
-the distro (with `dnsTunneling` the resolver is the address in `/etc/resolv.conf`). `devbox
-apply-config` then writes:
-
-| File | Content |
-|------|---------|
-| `/etc/systemd/system/user-.slice.d/50-devbox-egress.conf` | `[Slice]` `IPAddressDeny=any`, `IPAddressAllow=localhost` and one `IPAddressAllow=` per entry. Applies to every `user-<uid>.slice`: login sessions (shell, VS Code Server, JetBrains backend, Kilo, Maven builds) and the user's systemd manager `user@<uid>.service`, which runs inside the slice |
-| `/etc/systemd/system/user-0.slice.d/60-devbox-egress-root.conf` | Empty `IPAddressDeny=` and `IPAddressAllow=`: root sessions (`wsl -u root`, used by the installer, IT and apt) are not restricted |
-
-An empty or absent list removes both files. The change applies to new sessions after
-`systemctl daemon-reload` (done by apply-config); restart the distro (`wsl --terminate <distro>`)
-to be sure that every process of the user is covered. `devbox check` reports
-`network:egress-restriction`: `info` when not configured, `pass` when systemd reports the deny
-list on the default user's slice, `fail` when the drop-in exists but systemd is not running, the
-cgroup v2 hierarchy is missing or the drop-in is not loaded.
-
-Limits: it filters by IP address only (not by port or name); it does not stop root (who can also
-delete the drop-in), processes started outside a user session (system services), or traffic of
-other distros. The containment target is the non-root user and the assistant running as that
-user (threat model: audit finding H3). For domain-based allow lists use the proxy.
 
 ## 4. Microsoft Defender for Endpoint plug-in for WSL
 
