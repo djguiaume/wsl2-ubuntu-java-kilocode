@@ -71,6 +71,33 @@ file are expanded. Test it locally with any `versions.env`:
 ci/sbom-extra.sh build/versions.env /tmp/sbom-extra.json
 ```
 
+### Publisher signatures of the upstream binaries (#62)
+
+`build/scripts/fetch.sh` (stage `fetch` of the Containerfile, which installs `gpg` for it) checks
+every binary installed outside apt twice:
+
+1. its SHA-256 against `<NAME>_SHA256` in `build/versions.env`;
+2. when `<NAME>_PGP_FINGERPRINT` is set, the publisher's detached OpenPGP signature
+   (`<NAME>_PGP_SIGNATURE`). The public key is fetched by fingerprint from `PGP_KEYSERVER`
+   (keyserver.ubuntu.com) into a throw-away `GNUPGHOME`; the build fails unless gpg reports
+   `GOODSIG` and the `VALIDSIG` primary key fingerprint equals the pinned one. Whatever the
+   keyserver returns, only that exact key is accepted. Signatures are checked on every build,
+   also when the file comes from the download cache.
+
+| Component | Signature | Pinned key | Source of the fingerprint |
+|-----------|-----------|------------|---------------------------|
+| Temurin 8, 17, 21 | `<file>.sig` next to the GitHub release asset | Adoptium GPG key `3B04D753C9050D9A5D343F39843C48A565F8F04B` | <https://adoptium.net/installation/gpg-verification/> |
+| Maven 3.9.16 | `<file>.asc` on archive.apache.org | release manager Slawomir Jaranowski, `84789D24DF77A32433CE1F079EB80E92EB2135B1` | <https://downloads.apache.org/maven/KEYS> |
+| Kilo CLI | none published | n/a | the GitHub release has no signature, checksum file or Sigstore bundle |
+
+When Maven is bumped, check who signed the new release (`gpg --list-packets <file>.asc`, issuer
+fingerprint) and that this key is in the Maven `KEYS` file; Apache releases are signed by the
+release manager of each version, so the fingerprint can change. The Kilo CLI stays pinned by
+SHA-256 only: the pull request that changes `KILO_*` must record the evidence asked for in
+`.github/pull_request_template.md` (download from the official release, comparison with the npm
+package `@kilocode/cli-linux-x64` of the same version, and `gh attestation verify` output if
+upstream ever starts publishing attestations).
+
 ### Vulnerability gate (#35)
 
 `ci/scan.sh`:
@@ -206,4 +233,5 @@ Beyond the targets and outputs in [architecture.md](architecture.md), the workfl
 - `make test` and `make bundle` reuse the outputs of the previous targets in `dist/` without
   rebuilding from scratch.
 - `build/versions.env` uses `<NAME>_VERSION`, `<NAME>_URL`, `<NAME>_SHA256` lines for every binary
-  installed outside apt.
+  installed outside apt, plus `<NAME>_PGP_SIGNATURE` and `<NAME>_PGP_FINGERPRINT` where the
+  publisher signs its releases (`PGP_KEYSERVER` once).
