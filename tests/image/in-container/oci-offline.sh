@@ -222,6 +222,45 @@ check_fails "drift: check exits non-zero" devbox check --json
 cp /tmp/wsl.conf.bak /etc/wsl.conf
 check "check as a normal user" runuser -u dev -- devbox check
 
+section "check --json report format (#61)"
+js=$(devbox check --json)
+check_eq "schemaVersion 1, command check" "1 check" "$(jq -r '"\(.schemaVersion) \(.command)"' <<<"$js")"
+check_eq "image.version is the image version" "$EXPECT_VERSION" "$(jq -r .image.version <<<"$js")"
+check_match "image.gitSha and buildDate set" '^[^ ]+ [0-9]{4}-' "$(jq -r '"\(.image.gitSha) \(.image.buildDate)"' <<<"$js")"
+check_eq "hostname" "$(uname -n)" "$(jq -r .hostname <<<"$js")"
+check_match "timestamp is UTC ISO 8601" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$(jq -r .timestamp <<<"$js")"
+check_eq "overall status pass" "pass true" "$(jq -r '"\(.status) \(.ok)"' <<<"$js")"
+check "every check has name/ok/status/detail" jq -e 'all(.checks[]; (.name | type == "string") and (.ok | type == "boolean") and (.status | IN("pass", "fail", "info")) and (.detail | type == "string"))' <<<"$js"
+check_eq "component versions from /etc/devbox-release" "$EXPECT_KILO_VERSION" "$(jq -r .components.KILO_VERSION <<<"$js")"
+check_eq "installed devbox package versions" "$EXPECT_VERSION" "$(jq -r '.packages["devbox-base"]' <<<"$js")"
+check_eq "default user" dev "$(jq -r .defaultUser <<<"$js")"
+check_match "applied configuration recorded" '^[0-9a-f]{64}$' "$(jq -r .appliedConfig.sha256 <<<"$js")"
+python3 -I /usr/lib/devbox/devboxlib.py ini-set /etc/wsl.conf interop enabled true
+js=$(devbox check --json)
+check_eq "drift: overall status fail" "fail false" "$(jq -r '"\(.status) \(.ok)"' <<<"$js")"
+check_eq "drift: failing check has status fail" fail "$(jq -r '.checks[] | select(.name == "wsl.conf:interop.enabled") | .status' <<<"$js")"
+cp /tmp/wsl.conf.bak /etc/wsl.conf
+
+section "check --json report format (#61)"
+js=$(devbox check --json)
+check_eq "schemaVersion 1, command check" "1 check" "$(jq -r '"\(.schemaVersion) \(.command)"' <<<"$js")"
+check_eq "image.version is the image version" "$EXPECT_VERSION" "$(jq -r .image.version <<<"$js")"
+check_match "image.gitSha and buildDate set" '^[^ ]+ [0-9]{4}-' "$(jq -r '"\(.image.gitSha) \(.image.buildDate)"' <<<"$js")"
+check_eq "hostname" "$(uname -n)" "$(jq -r .hostname <<<"$js")"
+check_match "timestamp is UTC ISO 8601" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$(jq -r .timestamp <<<"$js")"
+check_eq "overall status pass" "pass true" "$(jq -r '"\(.status) \(.ok)"' <<<"$js")"
+check "every check has name/ok/status/detail" jq -e 'all(.checks[]; (.name | type == "string") and (.ok | type == "boolean") and (.status | IN("pass", "fail", "info")) and (.detail | type == "string"))' <<<"$js"
+check_eq "component versions from /etc/devbox-release" "$EXPECT_KILO_VERSION" "$(jq -r .components.KILO_VERSION <<<"$js")"
+check_eq "installed devbox package versions" "$EXPECT_VERSION" "$(jq -r '.packages["devbox-base"]' <<<"$js")"
+check_eq "default user" dev "$(jq -r .defaultUser <<<"$js")"
+check_match "applied configuration recorded" '^[0-9a-f]{64}$' "$(jq -r .appliedConfig.sha256 <<<"$js")"
+python3 -I /usr/lib/devbox/devboxlib.py ini-set /etc/wsl.conf interop enabled true
+js=$(devbox check --json)
+check_eq "drift: overall status fail" "fail false" "$(jq -r '"\(.status) \(.ok)"' <<<"$js")"
+check_eq "drift: failing check has status fail" fail "$(jq -r '.checks[] | select(.name == "wsl.conf:interop.enabled") | .status' <<<"$js")"
+cp /tmp/wsl.conf.bak /etc/wsl.conf
+
+
 section "IDE pre-seeding (#18, #19)"
 python3 -I /tests/fixtures/make_ide_fixtures.py "$work/ide-in/ide"
 out=$(tar -C "$work/ide-in" -cf - ide | devbox apply-config 2>&1)

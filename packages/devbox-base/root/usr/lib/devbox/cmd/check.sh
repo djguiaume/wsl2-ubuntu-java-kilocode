@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2034  # CHECK_JSON_MODE is read by add_check/finish_checks (common.sh)
+# shellcheck disable=SC2034  # CHECK_JSON_MODE, CHECK_COMMAND are read by add_check/finish_checks (common.sh)
 # devbox check [--json]: isolation drift check against the baseline (issue #33).
 
 # section key expected
@@ -133,6 +133,7 @@ run_isolation_checks() {
 
 main_check() {
     CHECK_JSON_MODE=0
+    CHECK_COMMAND=check
     while [[ $# -gt 0 ]]; do
         case $1 in
             --json) CHECK_JSON_MODE=1 ;;

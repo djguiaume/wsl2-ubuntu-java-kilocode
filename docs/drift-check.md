@@ -37,11 +37,55 @@ Human readable (default):
 Result: FAILED
 ```
 
-Machine readable (`--json`), one line:
+Informational results are printed as `[INFO]` and never fail the check.
+
+## Machine-readable report (`check --json`)
+
+`devbox check --json` (and `devbox selftest --json`) prints one JSON object on one line, for
+management tooling (issue #61, audit M4). The format is stable: fields are only added, never
+renamed or removed, within one `schemaVersion`.
 
 ```json
-{"ok":false,"checks":[{"name":"wsl.conf:interop.enabled","ok":false,"detail":"expected false, found true"}, ...]}
+{
+  "schemaVersion": 1,
+  "command": "check",
+  "hostname": "LAPTOP-1234",
+  "timestamp": "2026-12-11T09:30:00Z",
+  "distro": "DevBox-0.1.0",
+  "wsl": true,
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "runAs": "root",
+  "defaultUser": "john-doe",
+  "image": { "version": "0.1.0", "buildDate": "2026-12-10T00:00:00Z", "gitSha": "9a2595e1c0de", "ubuntuVersion": "26.04" },
+  "components": { "TEMURIN8_VERSION": "8u514-b01", "KILO_VERSION": "7.8.40", "...": "..." },
+  "packages": { "devbox-base": "0.1.0", "devbox-java": "0.1.0", "devbox-kilo": "0.1.0", "devbox-org-config": "0.1.0" },
+  "appliedConfig": { "source": "stdin", "date": "2026-12-11T09:00:00Z", "sha256": "..." },
+  "ok": false,
+  "status": "fail",
+  "checks": [
+    { "name": "wsl.conf:interop.enabled", "ok": false, "status": "fail", "detail": "expected false, found true" },
+    { "name": "network:egress-restriction", "ok": true, "status": "info", "detail": "not configured ..." }
+  ]
+}
 ```
+
+| Field | Meaning |
+|-------|---------|
+| `schemaVersion` | `1`. Incremented only for an incompatible change |
+| `command` | `check` or `selftest` |
+| `hostname`, `timestamp` | `uname -n` inside the distro (with mirrored networking: the Windows host name), UTC time of the run |
+| `distro`, `wsl`, `kernel` | `WSL_DISTRO_NAME` (`null` outside WSL), whether it runs under WSL, kernel release |
+| `runAs`, `defaultUser` | user that ran the check, `[user] default=` of `/etc/wsl.conf` (`null` if unset) |
+| `image` | from `/etc/devbox-release` (`devbox version`): image version, build date, git commit, Ubuntu version |
+| `components` | the other `*_VERSION` lines of `/etc/devbox-release` (JDKs, Maven, Kilo, apt snapshot) |
+| `packages` | installed `devbox-*` package versions (differ from `image.version` after an in-place package update) |
+| `appliedConfig` | last `devbox apply-config`: source, date, SHA-256 of the applied files (`null` if never applied) |
+| `ok`, `status` | `true`/`pass` when every check passes, `false`/`fail` otherwise |
+| `checks[]` | `name`, `ok`, `status` (`pass`, `fail` or `info`; `info` counts as ok) and `detail` |
+
+`ok` and `checks[].ok`/`name`/`detail` are the fields of the earlier format and keep their
+meaning. A Windows scheduled task that runs this command and stores the result for the device
+management agent is provided by the installer.
 
 ## Running it from management tooling
 

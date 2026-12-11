@@ -65,7 +65,8 @@ commands. All of them exist in the image and are testable in a plain Linux conta
 | `jdk use <8\|17\|21>` / `jdk list` | any | JDK switcher (sourced shell function + `update-alternatives`) |
 
 Exit code is 0 on success, non-zero on failure. `--json` prints one JSON object
-`{"ok": bool, "checks": [{"name", "ok", "detail"}]}`.
+`{"schemaVersion": 1, "ok": bool, "status", "image", "hostname", "timestamp", ..., "checks": [{"name", "ok", "status", "detail"}]}`
+([drift-check.md](drift-check.md#machine-readable-report-check---json)).
 
 ## Fixed paths inside the distro
 

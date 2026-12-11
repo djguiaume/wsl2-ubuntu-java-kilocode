@@ -152,25 +152,71 @@ install_file() {
 # --- result collection for check / selftest ---------------------------------------------------
 CHECK_JSON=()
 CHECK_FAILED=0
+CHECK_SCHEMA_VERSION=1
 
-# add_check <name> <true|false> <detail>
+# add_check <name> <true|false|info> <detail>   (info: informational, never a failure)
 add_check() {
-    local name=$1 ok=$2 detail=$3
-    [[ $ok == true ]] || { ok=false; CHECK_FAILED=1; }
-    CHECK_JSON+=("$(jq -cn --arg n "$name" --argjson ok "$ok" --arg d "$detail" '{name: $n, ok: $ok, detail: $d}')")
+    local name=$1 ok=$2 detail=$3 status
+    case $ok in
+        true) status=pass ;;
+        info) ok=true; status=info ;;
+        *) ok=false; status=fail; CHECK_FAILED=1 ;;
+    esac
+    CHECK_JSON+=("$(jq -cn --arg n "$name" --argjson ok "$ok" --arg s "$status" --arg d "$detail" \
+        '{name: $n, ok: $ok, status: $s, detail: $d}')")
     if [[ ${CHECK_JSON_MODE:-0} != 1 ]]; then
-        if [[ $ok == true ]]; then
-            printf '[ OK ] %-30s %s\n' "$name" "$detail"
-        else
-            printf '[FAIL] %-30s %s\n' "$name" "$detail"
-        fi
+        case $status in
+            pass) printf '[ OK ] %-30s %s\n' "$name" "$detail" ;;
+            info) printf '[INFO] %-30s %s\n' "$name" "$detail" ;;
+            *) printf '[FAIL] %-30s %s\n' "$name" "$detail" ;;
+        esac
     fi
 }
 
-# finish_checks -- prints the JSON object (json mode) or the summary line; returns 0 when all ok
+# report_context_json: the machine-readable context of a check/selftest report (docs/drift-check.md)
+report_context_json() {
+    local release packages applied user
+    release=$(jq -Rn '[inputs | capture("^(?<key>[A-Za-z0-9_]+)=(?<value>.*)$")?] | from_entries' \
+        /etc/devbox-release 2>/dev/null) || release='{}'
+    [[ -n $release ]] || release='{}'
+    packages=$(dpkg-query -W -f='${Package}\t${Version}\n' 'devbox-*' 2>/dev/null |
+        jq -Rn '[inputs | split("\t") | select(length == 2 and .[1] != "") | {key: .[0], value: .[1]}] | from_entries') ||
+        packages='{}'
+    [[ -n $packages ]] || packages='{}'
+    applied=$(jq -Rn '[inputs | capture("^(?<key>[a-z0-9]+)=(?<value>.*)$")?] | from_entries' \
+        "$DEVBOX_STATE/applied-config" 2>/dev/null) || applied='{}'
+    [[ -n $applied ]] || applied='{}'
+    user=$(default_user)
+    jq -cn --arg host "$(uname -n)" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg distro "${WSL_DISTRO_NAME:-}" --arg kernel "$(uname -r)" --argjson wsl "$(in_wsl && echo true || echo false)" \
+        --arg runas "$(id -un)" --arg defuser "$user" \
+        --argjson rel "$release" --argjson pkgs "$packages" --argjson applied "$applied" '{
+            hostname: $host,
+            timestamp: $ts,
+            distro: (if $distro == "" then null else $distro end),
+            wsl: $wsl,
+            kernel: $kernel,
+            runAs: $runas,
+            defaultUser: (if $defuser == "" then null else $defuser end),
+            image: {
+                version: ($rel.DEVBOX_VERSION // null),
+                buildDate: ($rel.DEVBOX_BUILD_DATE // null),
+                gitSha: ($rel.DEVBOX_GIT_SHA // null),
+                ubuntuVersion: ($rel.UBUNTU_VERSION // null)
+            },
+            components: ($rel | with_entries(select(.key | test("_VERSION$") and (. != "DEVBOX_VERSION") and (. != "UBUNTU_VERSION")))),
+            packages: $pkgs,
+            appliedConfig: (if $applied == {} then null else $applied end)
+        }'
+}
+
+# finish_checks -- prints the JSON report (json mode) or the summary line; returns 0 when all ok
 finish_checks() {
     if [[ ${CHECK_JSON_MODE:-0} == 1 ]]; then
-        printf '%s\n' "${CHECK_JSON[@]}" | jq -cs '{ok: all(.[]; .ok), checks: .}'
+        printf '%s\n' "${CHECK_JSON[@]}" | jq -cs --argjson ctx "$(report_context_json)" \
+            --arg cmd "${CHECK_COMMAND:-check}" --argjson sv "$CHECK_SCHEMA_VERSION" '
+            {schemaVersion: $sv, command: $cmd} + $ctx
+            + {ok: all(.[]; .ok), status: (if all(.[]; .ok) then "pass" else "fail" end), checks: .}'
     elif [[ $CHECK_FAILED == 0 ]]; then
         echo "Result: OK"
     else
