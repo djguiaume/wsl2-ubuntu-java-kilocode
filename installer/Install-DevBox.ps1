@@ -14,7 +14,8 @@
       3. verifies the image (SHA256SUMS and the mandatory cosign signature),
       4. installs it with "wsl --install --from-file" (fallback "wsl --import"), or upgrades side by
          side under a versioned name and migrates the home directory,
-      5. merges the [wsl2] keys into %UserProfile%\.wslconfig (with a backup),
+      5. merges the [wsl2] keys into %UserProfile%\.wslconfig (with a backup) only when IT opted in
+         (wslconfig.manage: true; default false: .wslconfig is left untouched),
       6. creates the default user, streams config/ into the distro as a tar on stdin (no drive
          mounts), stores the LLM API key, restarts the distro,
       7. runs the self-test and writes Install-DevBox-<timestamp>.log beside this script.

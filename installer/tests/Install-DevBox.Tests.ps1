@@ -51,6 +51,7 @@ Describe 'Invoke-DevBoxInstaller' {
         Mock -ModuleName DevBox Test-DevBoxIsElevated { $false }
         Mock -ModuleName DevBox Get-DevBoxWindowsBuild { 22631 }
         Mock -ModuleName DevBox Get-DevBoxWslPolicy { @{} }
+        Mock -ModuleName DevBox Get-DevBoxHyperVFirewallState { [pscustomobject]@{ Available = $true; Enabled = 'True'; DefaultOutboundAction = 'Allow'; Error = '' } }
         Mock -ModuleName DevBox Test-DevBoxWslExePresent { $true }
         Mock -ModuleName DevBox Get-DevBoxLxssDefaultVersion { 2 }
         Mock -ModuleName DevBox Get-DevBoxHypervisorInfo { [pscustomobject]@{ HypervisorPresent = $true; FirmwareEnabled = $false } }
@@ -98,7 +99,7 @@ Describe 'Invoke-DevBoxInstaller' {
         }
     }
 
-    It 'installs a new distro: install, .wslconfig, user, config, terminate, self-test' {
+    It 'installs a new distro: install, user, config, terminate, self-test' {
         Initialize-FakeWsl
         $b = Initialize-TestBundle
         Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'distros') | Should -Be 0
@@ -114,9 +115,59 @@ Describe 'Invoke-DevBoxInstaller' {
         $iTerm | Should -BeGreaterThan $iUser
         @($FakeWsl.Stdin) | Should -Be @('-d DevBox-1.2.0 -u root -- devbox apply-config')
         $calls | Should -Contain '-d DevBox-1.2.0 -- devbox selftest --json'
-        Get-Content (Join-Path $HomeDir '.wslconfig') -Raw | Should -BeLike '*networkingMode=mirrored*guiApplications=false*'
+        Test-Path (Join-Path $HomeDir '.wslconfig') | Should -BeFalse
         @($FakeWsl.Cmd).Count | Should -Be 0
         @(Get-ChildItem -Path $b -Filter 'Install-DevBox-*.log').Count | Should -Be 1
+    }
+
+    Context '.wslconfig (#55)' {
+        It 'leaves an existing .wslconfig untouched by default: no merge, no backup, not read' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle
+            $path = Join-Path $HomeDir '.wslconfig'
+            [System.IO.File]::WriteAllText($path, "[wsl2]`r`nnetworkingMode=nat`r`nmemory=4GB`r`n")
+            Mock -ModuleName DevBox Merge-WslConfigContent { throw '.wslconfig must not be merged' }
+            Mock -ModuleName DevBox Set-WslConfig { throw '.wslconfig must not be written' }
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'nowslconfig') | Should -Be 0
+            [System.IO.File]::ReadAllText($path) | Should -Be "[wsl2]`r`nnetworkingMode=nat`r`nmemory=4GB`r`n"
+            @(Get-ChildItem -Path $HomeDir -Filter '.wslconfig.devbox-*' -Force).Count | Should -Be 0
+            Should -Invoke -ModuleName DevBox Merge-WslConfigContent -Times 0
+            Should -Invoke -ModuleName DevBox Set-WslConfig -Times 0
+            @(Get-DevBoxResult | Where-Object Name -Like '*wslconfig*').Count | Should -Be 0
+        }
+        It 'merges the [wsl2] keys and checks them in the self-test only when wslconfig.manage is true' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle -Prepare { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.wslconfig.manage = $true } }
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'wslconfig') | Should -Be 0
+            Get-Content (Join-Path $HomeDir '.wslconfig') -Raw | Should -BeLike '*networkingMode=mirrored*guiApplications=false*'
+            @(Get-DevBoxResult | Where-Object Name -EQ 'Self-test: .wslconfig').Status | Should -Be 'Ok'
+        }
+        It '-NoWslConfig wins over wslconfig.manage=true' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle -Prepare { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.wslconfig.manage = $true } }
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'nowsl') -NoWslConfig | Should -Be 0
+            Test-Path (Join-Path $HomeDir '.wslconfig') | Should -BeFalse
+        }
+    }
+
+    Context 'host controls (#55)' {
+        It 'warns, without blocking, when the host policy pack and the default-deny Hyper-V firewall are absent' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'hh') | Should -Be 0
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Status | Should -Be 'Warn'
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'Hyper-V firewall')).Status | Should -Be 'Warn'
+            @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 1
+        }
+        It 'reports both controls as Ok when they are in place' {
+            Initialize-FakeWsl
+            Mock -ModuleName DevBox Get-DevBoxWslPolicy { $h = @{ AllowWSL = 1 }; foreach ($k in @('AllowInboxWSL', 'AllowWSL1', 'AllowKernelUserSetting', 'AllowKernelCommandLineUserSetting', 'AllowSystemDistroUserSetting', 'AllowDebugShell', 'AllowNestedVirtualization', 'AllowKernelDebugUserSetting', 'AllowNetworkingModeUserSetting', 'AllowFirewallUserSetting', 'AllowDiskMount', 'AllowWSLContainerPrivileged')) { $h[$k] = 0 }; $h }
+            Mock -ModuleName DevBox Get-DevBoxHyperVFirewallState { [pscustomobject]@{ Available = $true; Enabled = 'True'; DefaultOutboundAction = 'Block'; Error = '' } }
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'hh-ok') | Should -Be 0
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Status | Should -Be 'Ok'
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'Hyper-V firewall')).Status | Should -Be 'Ok'
+        }
     }
 
     It '-WhatIf makes no change' {

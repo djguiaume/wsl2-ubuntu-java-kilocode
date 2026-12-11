@@ -80,7 +80,7 @@ Decisions to take:
 | `distro.installDir` | Keep `%LOCALAPPDATA%\DevBox` unless profiles are roamed or the disk is small; it must be writable by the user. |
 | `user.name` | Leave empty: the sanitised Windows user name is used. |
 | `proxy.http` / `https` / `noProxy` | Fill in when the distro must use an explicit proxy. Applied to `/etc/environment`, `/etc/profile.d/devbox-proxy.sh` and apt. Put the LLM gateway, the repository manager and other internal hosts in `noProxy` if they are reached directly. Leave empty if `wslconfig.autoProxy` (Windows proxy settings mirrored into WSL) is enough. Maven does **not** read these variables: configure its `<proxy>` in `maven/settings.xml`. |
-| `wslconfig.*` | Keep the defaults (`mirrored`, `dnsTunneling`, `autoProxy`, `guiApplications: false`). If your host policy sets `DefaultNetworkingMode` and locks it, the policy wins. Set `manage: false` if you manage `.wslconfig` yourself. |
+| `wslconfig.*` | `manage` defaults to `false`: the installer leaves `%UserProfile%\.wslconfig` (shared by all the user's distros) untouched. Prefer the host policies (`DefaultNetworkingMode`, locked) to set networking for everyone. Set `manage: true` only if you want the installer to merge `networkingMode`, `dnsTunneling`, `autoProxy` and `guiApplications: false` into it. |
 | `llm.*` | Keep `apiKeySecretName: llm-api-key` (it must match the `{file:...}` path in `kilo.jsonc`). `apiKeyEnvVar` lets a software distribution tool pass the key non-interactively. |
 | `verification.*` | Ship `cosign.exe` (or deploy it with device management and set `cosignPath`) and pin it with `cosignSha256` and `cosignVersion`: the signature check is mandatory (`requireSignature` is ignored). For offline machines put a Sigstore `trusted_root.json` in the bundle, set `trustedRoot` to its relative path and `offline: true`. If you rebuild from a fork, set `certificateIdentityRegexp` to your repository (the default accepts only this repository's release workflow). |
 | `selftest.enabled` | Keep `true`: the self-test at the end of the install catches most configuration errors. |
@@ -265,6 +265,22 @@ host: [host-policy.md](host-policy.md). In short:
 - Default-deny egress for the WSL VM with the Hyper-V firewall, then allow only the LLM gateway,
   the repository manager(s) and the proxy.
 - Deploy the Microsoft Defender for Endpoint plug-in for WSL for EDR visibility.
+
+For restricted environments the policy pack and the default-deny Hyper-V firewall are
+**prerequisites**. The installer checks them on every install and `-ConfigOnly` run, without
+admin rights, and warns (it does not stop) when they are absent:
+
+- `Host policy`: every value of the pack in `HKLM\Software\Policies\WSL` (`AllowInboxWSL`,
+  `AllowWSL1`, `AllowKernelUserSetting`, `AllowKernelCommandLineUserSetting`,
+  `AllowSystemDistroUserSetting`, `AllowDebugShell`, `AllowNestedVirtualization`,
+  `AllowKernelDebugUserSetting`, `AllowNetworkingModeUserSetting`, `AllowFirewallUserSetting`,
+  `AllowDiskMount`, `AllowWSLContainerPrivileged`) set to `0`;
+- `Hyper-V firewall`: the WSL VM (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`) enabled with a default
+  outbound action of `Block` (`Get-NetFirewallHyperVVMSetting`, else every
+  `Get-NetFirewallHyperVProfile` profile). Where these cmdlets do not exist (Windows 10) the
+  warning says that egress is not filtered by the host.
+
+These checks still need validation on a real machine (H4).
 
 ## 7. Drift check from management tooling
 

@@ -55,7 +55,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "manage": { "type": "boolean", "default": true },
+        "manage": { "type": "boolean", "default": false, "description": "Opt-in: merge the keys below into %UserProfile%\\.wslconfig, which is shared by every WSL distribution of the user. false (default): the installer never touches .wslconfig." },
         "networkingMode": { "type": "string", "enum": ["mirrored", "nat", "none", "virtioproxy"], "default": "mirrored" },
         "dnsTunneling": { "type": "boolean", "default": true },
         "autoProxy": { "type": "boolean", "default": true },

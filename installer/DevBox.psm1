@@ -31,6 +31,23 @@ $script:DefaultCertificateOidcIssuer = 'https://token.actions.githubusercontent.
 $script:SealFileName = 'devbox-seal.psd1'
 $script:SealFormatVersion = 1
 $script:FileHashCache = @{}
+# Hyper-V firewall VM creator id of WSL (docs/host-policy.md section 3).
+$script:WslVmCreatorId = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+# WSL host policy pack (docs/host-policy.md section 2): HKLM\Software\Policies\WSL value -> recommended.
+$script:RecommendedWslPolicy = [ordered]@{
+    AllowInboxWSL = 0
+    AllowWSL1 = 0
+    AllowKernelUserSetting = 0
+    AllowKernelCommandLineUserSetting = 0
+    AllowSystemDistroUserSetting = 0
+    AllowDebugShell = 0
+    AllowNestedVirtualization = 0
+    AllowKernelDebugUserSetting = 0
+    AllowNetworkingModeUserSetting = 0
+    AllowFirewallUserSetting = 0
+    AllowDiskMount = 0
+    AllowWSLContainerPrivileged = 0
+}
 
 # ---------------------------------------------------------------------------------------------
 # Logging and summary
@@ -414,6 +431,47 @@ function Get-DevBoxWslPolicy {
     }
     catch { Write-Verbose 'No WSL policy key.' }
     return $result
+}
+
+function Get-DevBoxHyperVFirewallState {
+    <#
+    .SYNOPSIS
+        Reads the Hyper-V firewall settings of the WSL virtual machine (Windows 11 22H2+), without
+        elevation. Available is $false where the NetSecurity cmdlets do not exist.
+    .OUTPUTS
+        @{ Available; Enabled; DefaultOutboundAction; Error }
+    #>
+    [CmdletBinding()]
+    param()
+    $state = [pscustomobject]@{ Available = $false; Enabled = ''; DefaultOutboundAction = ''; Error = '' }
+    $vmCmd = Get-Command Get-NetFirewallHyperVVMSetting -ErrorAction SilentlyContinue
+    if (-not $vmCmd) { return $state }
+    $state.Available = $true
+    try {
+        $vm = @(& $vmCmd -PolicyStore ActiveStore -Name $script:WslVmCreatorId -ErrorAction Stop) | Select-Object -First 1
+        if ($vm) {
+            $state.Enabled = [string]$vm.Enabled
+            $state.DefaultOutboundAction = [string]$vm.DefaultOutboundAction
+        }
+        if (-not $state.DefaultOutboundAction -or $state.DefaultOutboundAction -eq 'NotConfigured') {
+            # Not set per VM: the per-profile defaults apply; default-deny only if every profile blocks.
+            $profileCmd = Get-Command Get-NetFirewallHyperVProfile -ErrorAction SilentlyContinue
+            if ($profileCmd) {
+                $profiles = @(& $profileCmd -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+                        -not $_.PSObject.Properties['VMCreatorId'] -or [string]$_.VMCreatorId -eq $script:WslVmCreatorId
+                    })
+                if ($profiles.Count -gt 0) {
+                    $blocking = @($profiles | Where-Object { [string]$_.DefaultOutboundAction -eq 'Block' })
+                    if ($blocking.Count -eq $profiles.Count) { $state.DefaultOutboundAction = 'Block' }
+                    else { $state.DefaultOutboundAction = 'Allow' }
+                    $off = @($profiles | Where-Object { [string]$_.Enabled -eq 'False' })
+                    if ($off.Count -gt 0 -and ($state.Enabled -eq '' -or $state.Enabled -eq 'NotConfigured')) { $state.Enabled = 'False' }
+                }
+            }
+        }
+    }
+    catch { $state.Error = $_.Exception.Message }
+    return $state
 }
 
 function Get-DevBoxLxssDefaultVersion {
@@ -1673,7 +1731,7 @@ function Test-DevBoxPrerequisite {
         return $false
     }
     if ($policy.ContainsKey('AllowInboxWSL') -and [int]$policy['AllowInboxWSL'] -eq 0) {
-        Add-DevBoxResult -Name 'WSL policy' -Status Warn -Detail 'inbox WSL is disabled by policy; the WSL package (Store or MSI) is required'
+        Add-DevBoxResult -Name 'WSL policy' -Status Ok -Detail 'inbox WSL is disabled by policy (recommended); the WSL package (Store or MSI) is required'
     }
     if (-not (Test-DevBoxWslExePresent)) {
         Add-DevBoxResult -Name 'WSL' -Status Error -Detail "wsl.exe not found. $it install WSL $($script:MinWslVersion) or later (Microsoft Store package or the MSI from github.com/microsoft/WSL/releases) and enable the Virtual Machine Platform feature."
@@ -1732,6 +1790,62 @@ function Test-DevBoxPrerequisite {
         }
     }
     return $ok
+}
+
+function Test-DevBoxHostHardening {
+    <#
+    .SYNOPSIS
+        Checks the Windows host controls that restricted environments need (#55): the WSL host
+        policy pack (HKLM\Software\Policies\WSL) and a default-deny Hyper-V firewall for WSL.
+        Never blocks: missing controls are reported as warnings for the IT team.
+    .OUTPUTS
+        Number of warnings recorded.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param()
+    $warnings = 0
+    $ref = 'see docs/host-policy.md'
+    $policy = Get-DevBoxWslPolicy
+    $off = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $script:RecommendedWslPolicy.Keys) {
+        if (-not $policy.ContainsKey($k)) { $off.Add($k + ' not set') }
+        elseif ([string]$policy[$k] -ne [string]$script:RecommendedWslPolicy[$k]) { $off.Add($k + '=' + $policy[$k]) }
+    }
+    if ($policy.Count -eq 0) {
+        Add-DevBoxResult -Name 'Host policy' -Status Warn -Detail ("the WSL host policy pack is not applied (no value under HKLM\Software\Policies\WSL). Restricted environments need it; $ref")
+        $warnings++
+    }
+    elseif ($off.Count -gt 0) {
+        Add-DevBoxResult -Name 'Host policy' -Status Warn -Detail ('WSL host policy pack incomplete: ' + ($off -join ', ') + " (recommended: 0); $ref")
+        $warnings++
+    }
+    else {
+        Add-DevBoxResult -Name 'Host policy' -Status Ok -Detail 'WSL host policy pack applied'
+    }
+    $fw = Get-DevBoxHyperVFirewallState
+    if (-not $fw.Available) {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ("not available on this Windows version (needs Windows 11 22H2+): network egress of the WSL VM is not filtered by the host; $ref")
+        $warnings++
+    }
+    elseif ($fw.Error) {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ('could not be read (' + $fw.Error + "): default-deny egress for WSL not confirmed; $ref")
+        $warnings++
+    }
+    elseif ($fw.Enabled -eq 'False') {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ("disabled for WSL: network egress of the WSL VM is not filtered; $ref")
+        $warnings++
+    }
+    elseif ($fw.DefaultOutboundAction -ne 'Block') {
+        $action = $fw.DefaultOutboundAction
+        if (-not $action) { $action = 'not configured' }
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ('default outbound action for WSL is ' + $action + ", not Block: egress is not default-deny; $ref")
+        $warnings++
+    }
+    else {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Ok -Detail 'default-deny outbound for the WSL VM'
+    }
+    return $warnings
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1916,7 +2030,7 @@ function Resolve-DevBoxSetting {
         InstallRoot = $dir
         Location = (Join-Path $dir $name)
         UserName = $user
-        WslConfigManaged = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'wslconfig') -Name 'manage' -Default $true)
+        WslConfigManaged = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'wslconfig') -Name 'manage' -Default $false)
         WslConfig = (Get-DevBoxWslConfigSetting -WslConfig (Get-JsonProperty -Object $Config -Name 'wslconfig'))
         SecretName = [string](Get-JsonProperty -Object $llm -Name 'apiKeySecretName' -Default 'llm-api-key')
         ApiKeyEnvVar = [string](Get-JsonProperty -Object $llm -Name 'apiKeyEnvVar' -Default 'DEVBOX_LLM_API_KEY')
@@ -2545,12 +2659,21 @@ function Invoke-DevBoxInstaller {
         return 2
     }
 
+    # .wslconfig is shared by every distro of the user: only touched when IT opts in (#55).
+    $manageWslConfig = ($settings.WslConfigManaged -and -not $NoWslConfig)
+
     # Pre-checks (#21).
     Write-DevBoxLog -Message 'Checking this computer' -Level Step
-    $preOk = Test-DevBoxPrerequisite -ScriptPath $ScriptPath -NetworkingMode ([string]$settings.WslConfig['networkingMode'])
+    $networkingMode = ''
+    if ($manageWslConfig) { $networkingMode = [string]$settings.WslConfig['networkingMode'] }
+    $preOk = Test-DevBoxPrerequisite -ScriptPath $ScriptPath -NetworkingMode $networkingMode
     if (-not $preOk) {
         $null = Write-DevBoxSummary -Title 'Pre-checks failed: nothing was changed'
         return 2
+    }
+    if (-not $Migrate) {
+        # Host controls for restricted environments (#55): warnings only, never blocking.
+        $null = Test-DevBoxHostHardening
     }
 
     $existing = @(Get-WslDistribution)
@@ -2613,8 +2736,11 @@ function Invoke-DevBoxInstaller {
 
     # .wslconfig (#30).
     $wslConfigPath = Join-Path (Get-DevBoxHomeDirectory) '.wslconfig'
-    if ($settings.WslConfigManaged -and -not $NoWslConfig) {
+    if ($manageWslConfig) {
         $null = Set-WslConfig -Path $wslConfigPath -Settings $settings.WslConfig
+    }
+    else {
+        Write-DevBoxLog -Message ('.wslconfig left untouched (wslconfig.manage is false or -NoWslConfig): ' + $wslConfigPath) -Level Info
     }
 
     # Default user (#25) before the config so that ~/.m2 of that user is populated.
@@ -2668,7 +2794,7 @@ function Invoke-DevBoxInstaller {
     if (-not $SkipSelfTest -and $settings.SelfTest -and -not $whatIf) {
         Write-DevBoxLog -Message 'Self-test' -Level Step
         $wslSettings = $null
-        if ($settings.WslConfigManaged -and -not $NoWslConfig) { $wslSettings = $settings.WslConfig }
+        if ($manageWslConfig) { $wslSettings = $settings.WslConfig }
         $testOk = Invoke-DevBoxSelfTest -Name $name -ExpectedVersion $bundleVersion -WslConfigSettings $wslSettings -WslConfigPath $wslConfigPath
     }
     $allOk = Write-DevBoxSummary

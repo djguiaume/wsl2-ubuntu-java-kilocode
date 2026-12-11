@@ -25,7 +25,7 @@ key has the default shown. Unknown keys are rejected so that typos are caught be
   "distro": { "name": "DevBox", "versionedName": true, "installDir": "%LOCALAPPDATA%\\DevBox" },
   "user": { "name": "" },
   "proxy": { "http": "", "https": "", "noProxy": "localhost,127.0.0.1,::1" },
-  "wslconfig": { "manage": true, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
+  "wslconfig": { "manage": false, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
   "llm": { "apiKeySecretName": "llm-api-key", "apiKeyEnvVar": "DEVBOX_LLM_API_KEY", "promptForApiKey": true },
   "verification": { "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false, "cosignPath": "", "cosignSha256": "", "cosignVersion": "" },
   "selftest": { "enabled": true }
@@ -63,14 +63,24 @@ there is no proxy or when `wslconfig.autoProxy` is enough.
 
 ### `wslconfig`
 
-Keys merged into the `[wsl2]` section of `%UserProfile%\.wslconfig`. This file is shared by every
-WSL distribution of the user: other keys, sections and comments are preserved, a timestamped
-backup (`.wslconfig.devbox-<timestamp>.bak`) is written first, and a warning is shown for every
-value that is changed. Changes apply after `wsl --shutdown`.
+`%UserProfile%\.wslconfig` is shared by **every** WSL distribution of the user (same virtual
+machine, kernel and network). By default (`manage: false`) the installer never reads or writes it,
+so other distros of the developer are not affected. Set `manage` to `true` to opt in: the keys
+below are then merged into its `[wsl2]` section; other keys, sections and comments are preserved,
+a timestamped backup (`.wslconfig.devbox-<timestamp>.bak`) is written first, a warning is shown
+for every value that is changed, and the self-test checks them. Changes apply after
+`wsl --shutdown`.
+
+With `manage: false` the WSL defaults (or what the user or your device management put in
+`.wslconfig`) apply: NAT networking, and WSLg (`guiApplications`) enabled unless set otherwise.
+The in-distro isolation baseline (`/etc/wsl.conf`: no drive mounts, no interop, GPU off) does not
+depend on `.wslconfig`. To enforce the networking mode for everyone, prefer the host policies
+`DefaultNetworkingMode` and `AllowNetworkingModeUserSetting` (see
+[docs/host-policy.md](../docs/host-policy.md)).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `manage` | `true` | Set to `false` to never touch `.wslconfig` (same as `-NoWslConfig`). |
+| `manage` | `false` | `true` lets the installer merge the keys below into `.wslconfig`. `-NoWslConfig` on the command line always wins. |
 | `networkingMode` | `mirrored` | `mirrored` (Windows 11 22H2+, the distro shares the Windows network stack and VPN), `nat`, `none` or `virtioproxy`. |
 | `dnsTunneling` | `true` | Resolve DNS through Windows (works with VPN and split DNS). |
 | `autoProxy` | `true` | Make the Windows proxy settings visible to the distro. |

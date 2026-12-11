@@ -14,7 +14,7 @@
     "noProxy": "localhost,127.0.0.1,::1"
   },
   "wslconfig": {
-    "manage": true,
+    "manage": false,
     "networkingMode": "mirrored",
     "dnsTunneling": true,
     "autoProxy": true,

@@ -196,6 +196,15 @@ Describe 'Test-JsonSchema' {
         $schema2 = Read-DevBoxJsonFile -Path (Join-Path $SchemaDir 'devbox.schema.json')
         @(Test-JsonSchema -Instance $doc -Schema $schema2) | Should -BeNullOrEmpty
     }
+    It 'leaves .wslconfig unmanaged by default (template and code)' {
+        $doc = Read-DevBoxJsonFile -Path (Join-Path $TemplateDir 'devbox.json')
+        $doc.wslconfig.manage | Should -BeFalse
+        (Resolve-DevBoxSetting -Config $doc).WslConfigManaged | Should -BeFalse
+        (Resolve-DevBoxSetting -Config ([pscustomobject]@{ distro = [pscustomobject]@{ name = 'DevBox' } })).WslConfigManaged | Should -BeFalse
+        (Resolve-DevBoxSetting -Config ([pscustomobject]@{ wslconfig = [pscustomobject]@{ manage = $true } })).WslConfigManaged | Should -BeTrue
+        $schema = Read-DevBoxJsonFile -Path (Join-Path $SchemaDir 'devbox.schema.json')
+        $schema.properties.wslconfig.properties.manage.default | Should -BeFalse
+    }
     It 'rejects guiApplications=true and a bad distro name in devbox.json' {
         $doc = Read-DevBoxJsonFile -Path (Join-Path $TemplateDir 'devbox.json')
         $doc.wslconfig.guiApplications = $true
@@ -646,6 +655,73 @@ Describe 'Test-DevBoxPrerequisite' {
     It 'never calls anything that needs elevation' {
         $null = Test-DevBoxPrerequisite -ScriptPath 'x.ps1'
         Should -Invoke -ModuleName DevBox Invoke-WslExe -Times 0 -ParameterFilter { $ArgumentList[0] -ne '--version' }
+    }
+}
+
+Describe 'Test-DevBoxHostHardening' {
+    BeforeAll {
+        $script:FullPack = @{ AllowWSL = 1; AllowInboxWSL = 0; AllowWSL1 = 0; AllowKernelUserSetting = 0; AllowKernelCommandLineUserSetting = 0; AllowSystemDistroUserSetting = 0; AllowDebugShell = 0; AllowNestedVirtualization = 0; AllowKernelDebugUserSetting = 0; AllowNetworkingModeUserSetting = 0; AllowFirewallUserSetting = 0; AllowDiskMount = 0; AllowWSLContainerPrivileged = 0 }
+    }
+    BeforeEach {
+        $null = Initialize-DevBoxLog -Directory $TestDrive
+        Mock -ModuleName DevBox Get-DevBoxWslPolicy { $script:FullPack.Clone() }
+        Mock -ModuleName DevBox Get-DevBoxHyperVFirewallState { [pscustomobject]@{ Available = $true; Enabled = 'True'; DefaultOutboundAction = 'Block'; Error = '' } }
+    }
+    It 'records no warning when the policy pack and a default-deny Hyper-V firewall are in place' {
+        Test-DevBoxHostHardening | Should -Be 0
+        @(Get-DevBoxResult | Where-Object Status -NE 'Ok').Count | Should -Be 0
+    }
+    It 'warns when no WSL policy is applied' {
+        Mock -ModuleName DevBox Get-DevBoxWslPolicy { @{} }
+        Test-DevBoxHostHardening | Should -Be 1
+        (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Detail | Should -BeLike '*not applied*HKLM\Software\Policies\WSL*'
+    }
+    It 'lists the policies that are missing or not as recommended' {
+        Mock -ModuleName DevBox Get-DevBoxWslPolicy { $h = $script:FullPack.Clone(); $h.Remove('AllowDebugShell'); $h['AllowWSL1'] = 1; $h }
+        Test-DevBoxHostHardening | Should -Be 1
+        $d = (@(Get-DevBoxResult | Where-Object Name -EQ 'Host policy')).Detail
+        $d | Should -BeLike '*AllowWSL1=1*'
+        $d | Should -BeLike '*AllowDebugShell not set*'
+    }
+    It 'warns when the Hyper-V firewall is <Case>' -ForEach @(
+        @{ Case = 'not available'; State = @{ Available = $false; Enabled = ''; DefaultOutboundAction = ''; Error = '' }; Expect = '*not available*' }
+        @{ Case = 'unreadable'; State = @{ Available = $true; Enabled = ''; DefaultOutboundAction = ''; Error = 'Access denied' }; Expect = '*could not be read (Access denied)*' }
+        @{ Case = 'disabled'; State = @{ Available = $true; Enabled = 'False'; DefaultOutboundAction = 'Block'; Error = '' }; Expect = '*disabled for WSL*' }
+        @{ Case = 'allowing outbound'; State = @{ Available = $true; Enabled = 'True'; DefaultOutboundAction = 'Allow'; Error = '' }; Expect = '*is Allow, not Block*' }
+        @{ Case = 'not configured'; State = @{ Available = $true; Enabled = 'NotConfigured'; DefaultOutboundAction = ''; Error = '' }; Expect = '*is not configured, not Block*' }
+    ) {
+        $script:TestFw = [pscustomobject]$State
+        Mock -ModuleName DevBox Get-DevBoxHyperVFirewallState { $script:TestFw }
+        Test-DevBoxHostHardening | Should -Be 1
+        (@(Get-DevBoxResult | Where-Object Name -EQ 'Hyper-V firewall')).Detail | Should -BeLike $Expect
+    }
+}
+
+Describe 'Get-DevBoxHyperVFirewallState' {
+    It 'reports Available=$false where the NetSecurity cmdlets are absent' {
+        Mock -ModuleName DevBox Get-Command { $null } -ParameterFilter { $Name -like 'Get-NetFirewallHyperV*' }
+        (Get-DevBoxHyperVFirewallState).Available | Should -BeFalse
+    }
+    It 'reads the WSL VM setting' {
+        Mock -ModuleName DevBox Get-Command { { [pscustomobject]@{ Name = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'; Enabled = 'True'; DefaultOutboundAction = 'Block' } } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVVMSetting' }
+        $fw = Get-DevBoxHyperVFirewallState
+        $fw.Available | Should -BeTrue
+        $fw.DefaultOutboundAction | Should -Be 'Block'
+    }
+    It 'falls back to the per-profile defaults when the VM setting is NotConfigured (<Case>)' -ForEach @(
+        @{ Case = 'all block'; Actions = @('Block', 'Block', 'Block'); Expected = 'Block' }
+        @{ Case = 'one allows'; Actions = @('Block', 'Allow', 'Block'); Expected = 'Allow' }
+    ) {
+        $script:TestActions = $Actions
+        Mock -ModuleName DevBox Get-Command { { [pscustomobject]@{ Enabled = 'NotConfigured'; DefaultOutboundAction = 'NotConfigured' } } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVVMSetting' }
+        Mock -ModuleName DevBox Get-Command { { foreach ($a in $script:TestActions) { [pscustomobject]@{ VMCreatorId = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'; Enabled = 'True'; DefaultOutboundAction = $a } }; [pscustomobject]@{ VMCreatorId = '{OTHER}'; Enabled = 'True'; DefaultOutboundAction = 'Allow' } } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVProfile' }
+        (Get-DevBoxHyperVFirewallState).DefaultOutboundAction | Should -Be $Expected
+    }
+    It 'records an error instead of throwing when the settings cannot be read' {
+        Mock -ModuleName DevBox Get-Command { { throw 'Access denied' } } -ParameterFilter { $Name -eq 'Get-NetFirewallHyperVVMSetting' }
+        $fw = Get-DevBoxHyperVFirewallState
+        $fw.Available | Should -BeTrue
+        $fw.Error | Should -BeLike '*Access denied*'
     }
 }
 
