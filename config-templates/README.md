@@ -11,6 +11,7 @@ without mounting any Windows drive.
 | `kilo/rules/*.md` | image | not validated (plain Markdown) |
 | `maven/settings.xml` | image | XML well-formedness, root element `<settings>`, DTDs refused |
 | `certs/*.crt` | IT | PEM format (see [certs/README.md](certs/README.md)) |
+| `apt/*.asc`, `apt/*.gpg` | IT (optional) | not validated; the key named by `apt.mirror.keyFile` |
 
 Any other `*.json` / `*.jsonc` file is checked for syntax only.
 
@@ -25,6 +26,8 @@ key has the default shown. Unknown keys are rejected so that typos are caught be
   "distro": { "name": "DevBox", "versionedName": true, "installDir": "%LOCALAPPDATA%\\DevBox" },
   "user": { "name": "" },
   "proxy": { "http": "", "https": "", "noProxy": "localhost,127.0.0.1,::1" },
+  "network": { "egressAllow": [] },
+  "apt": { "mirror": { "url": "", "suites": [], "components": [], "keyFile": "" } },
   "wslconfig": { "manage": true, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
   "llm": { "apiKeySecretName": "llm-api-key", "apiKeyEnvVar": "DEVBOX_LLM_API_KEY", "promptForApiKey": true },
   "verification": { "requireSignature": false, "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false },
@@ -60,6 +63,25 @@ there is no proxy or when `wslconfig.autoProxy` is enough.
 | `http` | `""` | HTTP proxy URL, for example `http://proxy.example.internal:8080`. |
 | `https` | `""` | HTTPS proxy URL. |
 | `noProxy` | `localhost,127.0.0.1,::1` | Comma-separated hosts and domains reached directly. |
+
+### `network`
+
+Applied inside the distro by `devbox apply-config`. Opt-in, off by default.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `egressAllow` | `[]` | Per-distro egress restriction. When the list is not empty, processes of the non-root users (shells, IDE servers, Kilo, builds) may only reach these IPv4/IPv6 addresses or CIDRs, plus loopback: `devbox apply-config` writes `/etc/systemd/system/user-.slice.d/50-devbox-egress.conf` (`IPAddressDeny=any`, `IPAddressAllow=`), root sessions are exempted. List the proxy, the LLM gateway, the Maven/apt mirrors and the DNS resolver. Empty or absent: the drop-in is removed. Effective after `wsl --terminate <distro>`; `devbox check` reports `network:egress-restriction`. **Untested on the WSL2 kernel** (needs cgroup v2 and BPF): see [docs/host-policy.md](../docs/host-policy.md#per-distro-egress-restriction-devboxjson-networkegressallow). |
+
+### `apt`
+
+Applied inside the distro by `devbox apply-config` (see [docs/apt-repo.md](../docs/apt-repo.md)).
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `mirror.url` | `""` | Internal mirror of the Ubuntu archive, for example `https://nexus.example.internal/repository/ubuntu/`. When set, `/etc/apt/sources.list.d/devbox-mirror.sources` (deb822) is written and the stock `ubuntu.sources` is disabled (renamed to `ubuntu.sources.disabled`); when empty, the mirror file is removed and the stock file restored. |
+| `mirror.suites` | `[]` | Empty: `<codename> <codename>-updates <codename>-security` of the image. |
+| `mirror.components` | `[]` | Empty: `main restricted universe multiverse`. |
+| `mirror.keyFile` | `""` | OpenPGP public key of the mirror, relative to the `config/` folder (for example `apt/mirror-key.asc`; `.asc` armored or `.gpg` binary), installed as `/etc/apt/keyrings/devbox-mirror.<ext>`. Empty: the Ubuntu archive key, for a mirror that re-publishes the signed Ubuntu indexes unchanged. |
 
 ### `wslconfig`
 

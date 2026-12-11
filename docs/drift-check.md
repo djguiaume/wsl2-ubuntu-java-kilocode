@@ -25,6 +25,7 @@ example a user (or root inside the distro) re-enabling Windows drive mounts or i
 | `kilo:no-override-env` | neither `KILO_PERMISSION` nor `KILO_CONFIG_CONTENT` set (environment, `/etc/environment`, `/etc/profile.d`) |
 | `kilo:project-config-disabled` | `KILO_DISABLE_PROJECT_CONFIG=1` in `/etc/environment` and `/etc/profile.d/devbox-kilo.sh`, and not overridden with another value in the caller's environment: a cloned repository cannot define MCP servers or permissions (audit M2) |
 | `kilo:mcp-unmanaged` | no MCP server in the user's global Kilo configuration (`~/.config/kilo/{config,kilo,opencode}.json[c]`, `KILO_CONFIG`) that `/etc/kilo/kilo.jsonc` does not define (entries that only set `"enabled": false` are ignored). As root: the default user's files, read with that user's rights |
+| `network:egress-restriction` | `info` when `devbox.json` `network.egressAllow` is not set; otherwise the drop-in is loaded by systemd for the default user's slice (cgroup v2, systemd running). See [host-policy.md](host-policy.md#per-distro-egress-restriction-devboxjson-networkegressallow) |
 
 `devbox selftest` adds `kilo:mcp-managed-only` (effective configuration from `kilo debug config`)
 and `kilo:project-config-ignored` (a `kilo.json` with a probe MCP server in a temporary working

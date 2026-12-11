@@ -51,6 +51,53 @@
         "noProxy": { "type": "string" }
       }
     },
+    "network": {
+      "type": "object",
+      "description": "Distro network settings applied by 'devbox apply-config' (docs/host-policy.md).",
+      "additionalProperties": false,
+      "properties": {
+        "egressAllow": {
+          "type": "array",
+          "description": "Opt-in per-distro egress restriction: when non-empty, processes of the non-root users may only reach these networks (IPv4/IPv6 address or CIDR) plus loopback (systemd IPAddressDeny/IPAddressAllow on the user slices). Empty or absent: off. Untested on the WSL2 kernel.",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$"
+          },
+          "uniqueItems": true,
+          "default": []
+        }
+      }
+    },
+    "apt": {
+      "type": "object",
+      "description": "apt settings applied by 'devbox apply-config' (docs/apt-repo.md).",
+      "additionalProperties": false,
+      "properties": {
+        "mirror": {
+          "type": "object",
+          "description": "Internal mirror of the Ubuntu archive. When url is set, apply-config writes /etc/apt/sources.list.d/devbox-mirror.sources and disables the stock ubuntu.sources; when empty or absent, the stock sources are restored.",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "pattern": "^(https?://[^\\s\"'`$\\\\]+)?$" },
+            "suites": {
+              "type": "array",
+              "description": "Default: <codename> <codename>-updates <codename>-security.",
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/+~-]*$" }
+            },
+            "components": {
+              "type": "array",
+              "description": "Default: main restricted universe multiverse.",
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/+~-]*$" }
+            },
+            "keyFile": {
+              "type": "string",
+              "description": "OpenPGP public key of the mirror (.asc armored or .gpg binary), relative to the config folder, e.g. apt/mirror-key.asc. Empty: the Ubuntu archive key (a mirror that re-publishes the signed Ubuntu indexes).",
+              "pattern": "^([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\\.(gpg|asc))?$"
+            }
+          }
+        }
+      }
+    },
     "wslconfig": {
       "type": "object",
       "additionalProperties": false,

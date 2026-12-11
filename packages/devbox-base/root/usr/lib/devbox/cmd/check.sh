@@ -169,6 +169,37 @@ run_isolation_checks() {
         fi
     fi
 
+    run_egress_check
+}
+
+# Optional per-distro egress restriction written by apply-config (audit H3, issue #56).
+run_egress_check() {
+    local dropin=/etc/systemd/system/user-.slice.d/50-devbox-egress.conf n u uid slice deny state
+    if [[ ! -f $dropin ]]; then
+        add_check "network:egress-restriction" info "not configured (devbox.json network.egressAllow unset): egress control relies on the host firewall and proxy"
+        return
+    fi
+    n=$(grep -c '^IPAddressAllow=' "$dropin" || true)
+    if [[ ! -d /run/systemd/system ]]; then
+        add_check "network:egress-restriction" false "configured in $dropin but NOT active: systemd is not running"
+        return
+    fi
+    if [[ $(stat -fc %T /sys/fs/cgroup 2>/dev/null) != cgroup2fs ]]; then
+        add_check "network:egress-restriction" false "configured in $dropin but NOT active: no unified cgroup v2 hierarchy"
+        return
+    fi
+    if [[ $(id -u) -eq 0 ]]; then u=$(default_user); else u=$(id -un); fi
+    uid=$(id -u "${u:-root}" 2>/dev/null || echo 0)
+    slice=user-$uid.slice
+    deny=$(systemctl show -P IPAddressDeny "$slice" 2>/dev/null || true)
+    state=$(systemctl show -P ActiveState "$slice" 2>/dev/null || true)
+    if [[ -z $deny ]]; then
+        add_check "network:egress-restriction" false "configured in $dropin but NOT loaded for $slice (run: systemctl daemon-reload, or restart the distro)"
+    elif [[ $state == active ]]; then
+        add_check "network:egress-restriction" true "active on $slice: deny $deny, $n allowed networks (incl. loopback)"
+    else
+        add_check "network:egress-restriction" true "loaded for $slice ($state, applies to the next session): deny $deny, $n allowed networks (incl. loopback)"
+    fi
 }
 
 # Values of the caller's environment, before selftest sources /etc/profile.d.
