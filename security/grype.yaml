@@ -1,0 +1,24 @@
+# Grype configuration used for the SBOM cross-check (build gate and release).
+#
+# Grype has no native expiry for ignore rules. Every rule MUST therefore carry a
+# `reason` that starts with `expires YYYY-MM-DD;` followed by the review statement.
+# ci/allowlist.py drops expired rules before each scan (same behaviour as Trivy's
+# `expired_at`) and fails the lint job on a rule without a valid expiry, or with an
+# expiry more than 90 days ahead. See security/README.md for the review process.
+#
+# Example (do not uncomment as is):
+# ignore:
+#   - vulnerability: CVE-2026-00000
+#     fix-state: fixed
+#     package:
+#       name: libexample
+#       type: deb
+#     reason: >-
+#       expires 2027-03-01; only reachable through the optional foo plugin, which
+#       the image does not ship. Reviewed 2026-12-01 by the image maintainers, issue #123.
+
+ignore: []
+
+# Fixable findings only are relevant to the gate; ci/scan.sh computes the gate
+# itself from the JSON report, so no fail-on-severity is set here.
+check-for-app-update: false
