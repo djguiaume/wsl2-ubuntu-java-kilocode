@@ -21,6 +21,8 @@ while read -r name; do
     check_match "$name has a SHA-256" "^${name}_SHA256=[0-9a-f]{64}$" "$(grep "^${name}_SHA256=" "$v")"
 done < <(sed -n 's/^\([A-Z0-9_]*\)_URL=.*/\1/p' "$v")
 check_match "Maven is 3.9.x" '^MAVEN_VERSION=3\.9\.[0-9]+$' "$(grep ^MAVEN_VERSION= "$v")"
+check_match "Node.js is an even (LTS) major from nodejs.org" '^NODE_VERSION=[0-9]*[02468]\.[0-9]+\.[0-9]+$' "$(grep ^NODE_VERSION= "$v")"
+check_match "Node.js URL matches NODE_VERSION" "^NODE_URL=https://nodejs\.org/dist/v$(sed -n 's/^NODE_VERSION=//p' "$v")/node-v[0-9.]+-linux-x64\.tar\.gz$" "$(grep ^NODE_URL= "$v")"
 check_eq "VERSION is semver" 1 "$(grep -cE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' "$repo/VERSION")"
 check_eq "no Gradle in build inputs" "" "$(grep -ril --exclude='*.md' gradle "$repo/build" "$repo/packages" 2>/dev/null | grep -v stage.sh)"
 
@@ -39,4 +41,6 @@ jsonschema.Draft202012Validator.check_schema(s)
 jsonschema.validate(devboxlib.load_jsonc('$repo/config-templates/kilo/kilo.jsonc'), s)"
 fi
 check "config-templates/maven/settings.xml is well-formed" python3 -I -c "import xml.etree.ElementTree as E; E.parse('$repo/config-templates/maven/settings.xml')"
+check "config-templates/npm/npmrc passes the npmrc rules" python3 -I "$repo/packages/devbox-base/root/usr/lib/devbox/devboxlib.py" npmrc-check "$repo/config-templates/npm/npmrc"
+check "default npmrc of devbox-org-config passes the npmrc rules" python3 -I "$repo/packages/devbox-base/root/usr/lib/devbox/devboxlib.py" npmrc-check "$repo/packages/devbox-org-config/default-config/npm/npmrc"
 summary "static"

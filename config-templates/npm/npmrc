@@ -1,0 +1,32 @@
+# Global npm configuration of the toolbox (installed as /etc/npmrc by `devbox apply-config`).
+# Format: one `key=value` per line, `#` or `;` starts a comment. Reference:
+# https://docs.npmjs.com/cli/configuring-npm/npmrc  Checked by Install-DevBox.ps1 before install.
+
+# Internal npm registry proxy (replace with yours; must be https://).
+#   Nexus:       https://nexus.example.internal/repository/npm-proxy/
+#   Artifactory: https://artifactory.example.internal/artifactory/api/npm/npm-remote/
+registry=https://nexus.example.internal/repository/npm-proxy/
+
+# System CA bundle of the distro: contains every certificate of config/certs/ after install.
+cafile=/etc/ssl/certs/ca-certificates.crt
+strict-ssl=true
+
+# Proxy: by default npm uses the proxy of devbox.json (HTTP_PROXY, HTTPS_PROXY, NO_PROXY).
+# Uncomment only to use a different proxy for npm.
+# proxy=http://proxy.example.internal:8080
+# https-proxy=http://proxy.example.internal:8080
+# noproxy=localhost,127.0.0.1,.example.internal
+
+# Registry authentication. Never put a literal token in the bundle: only ${ENV_VAR} references
+# are accepted (the installer and devbox apply-config refuse literal values). Users can also run
+# `npm login --registry <url>`, which writes the token to their own ~/.npmrc.
+# //nexus.example.internal/repository/npm-proxy/:_authToken=${NPM_TOKEN}
+# always-auth=true
+
+# Global installs (`npm install -g`) go to the user home, not to the root-owned /opt/node.
+prefix=${HOME}/.local
+
+# No calls to the public npm registry or other public services.
+update-notifier=false
+fund=false
+audit=false

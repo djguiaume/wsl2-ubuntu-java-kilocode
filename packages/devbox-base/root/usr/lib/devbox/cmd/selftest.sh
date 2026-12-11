@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # CHECK_JSON_MODE is read by add_check/finish_checks (common.sh)
-# devbox selftest [--json]: devbox check + toolchain, Maven mirror, Kilo and LLM endpoint checks.
+# devbox selftest [--json]: devbox check + toolchain, Maven mirror, npm registry, Kilo and LLM endpoint checks.
 # shellcheck source=packages/devbox-base/root/usr/lib/devbox/cmd/check.sh
 . "$DEVBOX_LIB/cmd/check.sh"
 
@@ -45,6 +45,28 @@ run_toolchain_checks() {
         add_check "maven:mirror" true "$mirror reachable (HTTP $code)"
     else
         add_check "maven:mirror" false "$mirror not reachable"
+    fi
+
+    if command -v node >/dev/null 2>&1 || [[ -e /opt/node ]]; then
+        if out=$(node --version 2>&1) && [[ $out == v* ]]; then
+            add_check "node:version" true "node $out ($(readlink -f "$(command -v node)"))"
+        else
+            add_check "node:version" false "node --version failed: $out"
+        fi
+        if out=$(cd / && npm --version 2>&1); then
+            add_check "npm:version" true "npm $out"
+        else
+            add_check "npm:version" false "npm --version failed: $(tail -n1 <<<"$out")"
+        fi
+        local registry
+        registry=$(cd / && npm config get registry 2>/dev/null) || registry=""
+        if [[ -z $registry ]]; then
+            add_check "npm:registry" false "npm config get registry failed (check /etc/npmrc)"
+        elif code=$(http_reachable "${registry%/}/-/ping"); then
+            add_check "npm:registry" true "$registry reachable (HTTP $code)"
+        else
+            add_check "npm:registry" false "$registry not reachable"
+        fi
     fi
 
     if out=$(kilo --version 2>&1); then
@@ -99,6 +121,10 @@ main_selftest() {
     if [[ -r /etc/profile.d/devbox-java.sh ]]; then
         # shellcheck source=/dev/null
         . /etc/profile.d/devbox-java.sh
+    fi
+    if [[ -r /etc/profile.d/devbox-node.sh ]]; then
+        # shellcheck source=packages/devbox-node/root/etc/profile.d/devbox-node.sh
+        . /etc/profile.d/devbox-node.sh
     fi
     if [[ -r /etc/profile.d/devbox-kilo.sh ]]; then
         # shellcheck source=packages/devbox-kilo/root/etc/profile.d/devbox-kilo.sh

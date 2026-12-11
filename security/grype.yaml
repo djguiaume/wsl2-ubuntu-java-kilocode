@@ -126,6 +126,204 @@ ignore:
       expires 2027-02-28; guava bundled inside Maven 3.9.16 (upstream distribution, verified by
       SHA-256). Fixed when Maven bumps guava; patching Maven's lib folder would break its
       checksum pin. Reviewed 2026-12-11, issue #47.
+  - vulnerability: GHSA-mpg7-vg3p-wc3m
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-jmj2-9c5q-vw73
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-3wwj-8j6r-q339
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-4pf9-5fpx-xmr6
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-hqgx-p3r3-2cfg
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-gvrf-jx37-rjv5
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-mhqm-9wj8-w7r4
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-6wwr-g865-f46r
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-ph3c-p786-j4rp
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-7c32-79xj-j3jp
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-72fp-85cc-g945
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-rgjp-p5j7-w36x
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-343g-5v7x-x325
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-5qxq-cgm8-6j7r
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-xm6h-2993-3ch9
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-9239-v992-p74f
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-wpwg-r92p-fjjh
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-qv2w-fc3h-pm27
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-25mm-r35j-6hgm
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-9hmx-4f52-v64x
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-98v3-7xjr-fg83
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
+  - vulnerability: GHSA-ffhw-4r4q-5cwv
+    package:
+      name: tar
+      type: npm
+      location: /opt/node/lib/node_modules/npm/node_modules/tar/package.json
+    reason: >-
+      expires 2027-02-28; node-tar 7.5.22 bundled inside npm 11.21.3 (Node.js 26.15.0 distribution,
+      verified by SHA-256). No npm release ships tar 8 yet and tar 8 is not a drop-in replacement.
+      npm only extracts packages from the internal registry proxy. Reviewed 2026-12-11, issue #69.
 
 # Fixable findings only are relevant to the gate; ci/scan.sh computes the gate
 # itself from the JSON report, so no fail-on-severity is set here.

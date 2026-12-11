@@ -21,7 +21,7 @@ installer never elevates.
 - [Checksum mismatch](#checksum-mismatch)
 - [Cosign signature not verified](#cosign-signature-not-verified)
 - [Config validation errors](#config-validation-errors)
-- [Proxy and CA errors](#proxy-and-ca-errors) (Maven PKIX, Kilo TLS)
+- [Proxy and CA errors](#proxy-and-ca-errors) (Maven PKIX, npm, Kilo TLS)
 - [Kilo does not start or cannot reach the LLM](#kilo-does-not-start-or-cannot-reach-the-llm)
 - [IDE version mismatch](#ide-version-mismatch) (VS Code Server, JetBrains backend)
 - [Side effects of disabled interop and automount](#side-effects-of-disabled-interop-and-automount)
@@ -107,6 +107,11 @@ Shown under "Validating the config folder"; nothing is installed until they are 
   `.`, `_`, `-`.
 - `kilo/kilo.jsonc`: comments and trailing commas are fine; check quotes and braces.
 - `maven/settings.xml`: must be well-formed, root `<settings>`, no `<!DOCTYPE>`.
+- `npm/npmrc line N: ...`: the line is not `key=value`, a `registry` is not `https://`, `cafile`
+  is not an absolute Linux path, or `strict-ssl=false`. `literal secret in npm/npmrc line N: use
+  ${ENV_VAR} or npm login`: replace the token with `${NPM_TOKEN}` (or remove the line and let
+  users run `npm login`), and revoke the token if the bundle was already shared. Rules:
+  [config-templates/README.md](../config-templates/README.md#npmnpmrc).
 - `certs/x.crt: not a PEM certificate (export as Base-64 encoded X.509)`: re-export the
   certificate in Base-64 format (DER `.cer` files are binary).
 
@@ -135,6 +140,22 @@ set, and a hand-made truststore change is lost on upgrade.
 - `401 Unauthorized`: credentials; `403`: permissions on the repository manager.
 - Requests going to `repo.maven.apache.org`: your `~/.m2/settings.xml` was edited and lost the
   mirror, or a project `settings.xml` is used (`mvn -s`). Compare with `/etc/maven/settings.xml`.
+
+### npm: TLS, proxy and authentication errors
+
+The self-test check `npm:registry` shows the registry URL and whether it answers. Then:
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, `SELF_SIGNED_CERT_IN_CHAIN`, `unable to get local issuer certificate` | The CA of the registry or of a TLS-inspecting proxy is missing from the system bundle, or `cafile` points elsewhere | IT adds the CA to `config/certs/` and runs `-ConfigOnly` (same as for Maven above). Check `npm config get cafile` is `/etc/ssl/certs/ca-certificates.crt` and that no `~/.npmrc` or project `.npmrc` overrides it. Never set `strict-ssl=false` |
+| `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, `ECONNRESET` | Registry not reachable: wrong URL, a proxy needed or wrongly bypassed, or blocked by the egress firewall | `npm config get registry`; `env \| grep -i proxy`; `curl -v "$(npm config get registry)"`. Add the registry host to `noProxy` if it is reached directly, or ask IT for `proxy`/`https-proxy` in `npm/npmrc`. Requests to `registry.npmjs.org` mean a user or project `.npmrc` overrides the registry |
+| `E401`, `Unable to authenticate` | Missing, wrong or expired token | Set the variable used in `/etc/npmrc` (`echo "${NPM_TOKEN:+set}"`) or run `npm login --registry "$(npm config get registry)"`. An old token in `~/.npmrc` wins: remove its `_authToken` line first |
+| `Failed to replace env in config: ${NPM_TOKEN}` | `/etc/npmrc` references a variable that is not set in your shell | Export it (see the [user guide](user-guide.md#internal-registry)) |
+| `E403` | Token valid but no permission on the repository, or the package is blocked by a repository manager policy | Ask the repository manager administrators |
+| `E404` on a scoped package `@scope/name` | The scope is not mapped to the repository that hosts it | IT adds `@scope:registry=https://...` to `npm/npmrc` |
+| `EACCES` on `npm install -g` | `prefix` overridden to `/opt/node` or `/usr` | Remove `prefix` from `~/.npmrc`; `npm config get prefix` must be `~/.local`. Never use `sudo npm` |
+
+`npm config ls -l` shows every setting and the file it comes from.
 
 ### Kilo, curl, git: TLS errors
 
@@ -200,7 +221,7 @@ Other VS Code problems:
 - Kilo panel missing on the backend: the plugin must be the **bundled** build in
   `~/.local/share/JetBrains/<product><version>/`; the Marketplace build fails offline.
 - If Remote Development does not work, use the default set-up (IntelliJ on Windows, Kilo CLI in a
-  `wsl.exe -d <distro>` terminal), see the [user guide](user-guide.md#7-kilo-with-intellij-idea).
+  `wsl.exe -d <distro>` terminal), see the [user guide](user-guide.md#8-kilo-with-intellij-idea).
 
 ## Side effects of disabled interop and automount
 
@@ -247,4 +268,4 @@ wsl -d DevBox-1.0.0 -- devbox selftest --json > devbox-selftest.json
 ```
 
 Attach these, the `Install-DevBox-<timestamp>.log` and the exact error message. Never attach the
-API key, `~/.m2/settings.xml` with passwords, or `/etc/kilo/secrets/`.
+API key, `~/.m2/settings.xml` with passwords, `~/.npmrc` with tokens, or `/etc/kilo/secrets/`.

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Writes NODE_EXTRA_CA_CERTS into /etc/environment (non-login PAM sessions, IDE servers).
+set -e
+if [ "$1" = configure ]; then
+    touch /etc/environment
+    tmp=$(mktemp)
+    awk '/^# BEGIN devbox-node/{skip=1} !skip{print} /^# END devbox-node/{skip=0}' /etc/environment > "$tmp"
+    {
+        echo '# BEGIN devbox-node (managed by the devbox-node package)'
+        echo 'NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt'
+        echo '# END devbox-node'
+    } >> "$tmp"
+    cat "$tmp" > /etc/environment
+    rm -f "$tmp"
+fi
+exit 0

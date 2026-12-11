@@ -1,7 +1,7 @@
 # DevBox user guide
 
 DevBox is a WSL2 Ubuntu distribution for Java development: Temurin JDK 8, 17 and 21, Maven 3.9,
-and the Kilo Code AI assistant, all configured by your IT team for restricted enterprise
+Node.js LTS with npm, and the Kilo Code AI assistant, all configured by your IT team for restricted enterprise
 environments. This guide is for developers. IT prepares the install bundle with the
 [admin guide](admin-guide.md); if something goes wrong, see [troubleshooting.md](troubleshooting.md).
 
@@ -12,8 +12,8 @@ What is different from a normal WSL distribution (on purpose):
 - Windows programs **cannot be started from Linux** (no `code .`, no `explorer.exe`, no
   `cmd.exe`) and the Windows `PATH` is not added. Starting Linux from Windows (`wsl.exe`, VS Code,
   IntelliJ, Windows Terminal) works normally.
-- Nothing is downloaded at runtime: Maven goes through the internal repository manager, Kilo talks
-  only to the internal LLM endpoint.
+- Nothing is downloaded at runtime: Maven and npm go through the internal repository manager,
+  Kilo talks only to the internal LLM endpoint.
 
 ## 1. Install
 
@@ -88,7 +88,7 @@ The distro may also appear as a profile in Windows Terminal. You land in your Li
 
 ```sh
 devbox version     # image version, build date, Ubuntu version
-devbox selftest    # isolation, JDKs, Maven, Maven mirror, Kilo, LLM endpoint
+devbox selftest    # isolation, JDKs, Maven, Maven mirror, Node.js, npm registry, Kilo, LLM endpoint
 ```
 
 Every line should be `ok`. If a check fails, the detail tells you what is wrong; see
@@ -173,7 +173,53 @@ Maven:
 Use a **version range** such as `[1.8,1.9)` or `[17,18)`: a bare `1.8` is a soft requirement that
 matches any JDK. Without toolchains, `jdk use 8` before `mvn` does the same job.
 
-## 5. Kilo CLI
+## 5. Node.js and npm
+
+Node.js (LTS) is in `/opt/node`; `node`, `npm` and `npx` are on the `PATH`. There is one Node.js
+version: no nvm or other version manager.
+
+```sh
+node --version
+npm --version
+npm config get registry      # the internal registry set by IT
+npm ci                       # install the dependencies of a project (package-lock.json)
+```
+
+### Internal registry
+
+IT configured the global npm settings `/etc/npmrc`: every package comes from the internal npm
+registry, TLS uses the CA certificates of the distro, and the update notifier, `npm fund` and
+`npm audit` calls are off. Do not change `registry` or `strict-ssl` in your own `~/.npmrc` or in a
+project `.npmrc`: those files override `/etc/npmrc`.
+
+If the registry needs a token, IT tells you which of these to use:
+
+- set the variable named in `/etc/npmrc` (usually `NPM_TOKEN`) in a file only you can read:
+
+  ```sh
+  cat > ~/.npm-token.sh <<'EOF'
+  export NPM_TOKEN='token-from-the-repository-manager'
+  EOF
+  chmod 600 ~/.npm-token.sh
+  echo '. ~/.npm-token.sh' >> ~/.bashrc
+  ```
+
+- or log in once; npm stores the token in your `~/.npmrc`:
+
+  ```sh
+  npm login --registry "$(npm config get registry)"
+  ```
+
+Never commit a `.npmrc` that contains a token.
+
+### Global packages
+
+`npm install -g <package>` installs into `~/.local` (the `prefix` set in `/etc/npmrc`), not into
+the root-owned `/opt/node`, so no `sudo` is needed. Commands land in `~/.local/bin`, which Ubuntu
+adds to the `PATH` when the folder exists at login: open a new terminal after the first global
+install. Prefer `npx <package>` or project `devDependencies` for project tools.
+
+## 6. Kilo CLI
 
 The `kilo` command is pre-installed and already configured by IT: provider (the internal LLM
 endpoint), default model, permissions, team rules and approved MCP servers. You do not need to log
@@ -196,7 +242,7 @@ What to expect:
 - The API key is in `/etc/kilo/secrets/`, readable only by you. Never paste it into a project or a
   prompt. To replace it, run `.\Install-DevBox.ps1 -ConfigOnly` on Windows.
 
-## 6. Kilo in VS Code (Remote WSL)
+## 7. Kilo in VS Code (Remote WSL)
 
 VS Code runs on Windows; its server, your project and the Kilo extension run **inside the
 distro**. Your IT team provides a pinned VS Code version with the **WSL** extension and pre-seeds
@@ -225,7 +271,7 @@ Do not update VS Code yourself: the client version must match the pre-seeded ser
 outside VS Code does not work (interop is disabled); inside the VS Code integrated terminal `code
 <file>` works.
 
-## 7. Kilo with IntelliJ IDEA
+## 8. Kilo with IntelliJ IDEA
 
 Two set-ups; your IT team tells you which one is supported for your team.
 
@@ -254,7 +300,7 @@ real machine; use A if it does not work.
    Development)"** off.
 3. Open the project from `/home/<you>`. The Kilo panel runs on the backend, inside WSL.
 
-## 8. Upgrading to a new version
+## 9. Upgrading to a new version
 
 IT sends a new bundle. Run its installer the same way:
 
@@ -264,7 +310,8 @@ IT sends a new bundle. Run its installer the same way:
 
 The installer detects the old version and **installs the new one next to it**
 (`DevBox-1.1.0` beside `DevBox-1.0.0`), with the same Linux user name, then copies your whole home
-directory (projects, Git configuration, SSH keys, `~/.m2/repository`, shell customisations). It
+directory (projects, Git configuration, SSH keys, `~/.m2/repository`, `~/.npmrc`, global npm
+packages in `~/.local`, shell customisations). It
 does not copy `~/.m2/settings.xml` (the new managed one is used), `~/.cache` and the VS Code Server
 binaries. At the end it offers to remove the old distribution: answer **No** if you want to keep
 it for a while.
@@ -278,7 +325,7 @@ it for a while.
 
 Details: [upgrade.md](upgrade.md). Which versions are supported: [support-policy.md](support-policy.md).
 
-## 9. When something goes wrong
+## 10. When something goes wrong
 
 1. Read the `[FAIL]` / `[WARN]` lines and the log `Install-DevBox-<timestamp>.log` next to the
    installer.

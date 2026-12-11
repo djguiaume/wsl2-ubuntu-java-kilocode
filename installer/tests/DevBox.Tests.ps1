@@ -252,6 +252,108 @@ Describe 'Test-DevBoxConfigFolder' {
     }
 }
 
+Describe 'Test-DevBoxNpmrc' {
+    BeforeAll {
+        function script:Test-Npmrc {
+            param([string[]]$Line)
+            $f = Join-Path $TestDrive ('npmrc-' + [guid]::NewGuid().ToString('N'))
+            [System.IO.File]::WriteAllText($f, (($Line -join "`n") + "`n"))
+            return @(Test-DevBoxNpmrc -Path $f)
+        }
+    }
+    It 'accepts the shipped config-templates/npm/npmrc' {
+        @(Test-DevBoxNpmrc -Path (Join-Path (Join-Path $TemplateDir 'npm') 'npmrc')) | Should -BeNullOrEmpty
+    }
+    It 'accepts a valid file with comments, spaces around =, scoped registries and ${ENV_VAR} secrets' {
+        $r = @(Test-Npmrc -Line @(
+            '# comment', '  ; other comment', '',
+            'registry = https://nexus.example.internal/repository/npm-proxy/',
+            '@corp:registry=https://artifactory.example.internal/artifactory/api/npm/npm-remote/',
+            'cafile=/etc/ssl/certs/ca-certificates.crt',
+            'strict-ssl=true',
+            '//nexus.example.internal/repository/npm-proxy/:_authToken=${NPM_TOKEN}',
+            '//artifactory.example.internal/:_auth = ${NPM_AUTH}',
+            '//artifactory.example.internal/:_password=${NPM_PASSWORD}',
+            'password=${_PW1}',
+            'prefix=${HOME}/.local'
+        ))
+        $r | Should -BeNullOrEmpty
+    }
+    It 'accepts CRLF line endings and a UTF-8 BOM' {
+        $f = Join-Path $TestDrive 'npmrc-crlf'
+        [System.IO.File]::WriteAllText($f, ([char]0xFEFF + "registry=https://r.example.internal/`r`n//r.example.internal/:_authToken=`${NPM_TOKEN}`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+        @(Test-DevBoxNpmrc -Path $f) | Should -BeNullOrEmpty
+    }
+    It 'reports <Case>' -ForEach @(
+        @{ Case = 'a line without ='; Line = @('# ok', 'registry'); Expect = 'npm/npmrc line 2: expected key=value*' }
+        @{ Case = 'an empty key'; Line = @('=value'); Expect = 'npm/npmrc line 1: expected key=value*' }
+        @{ Case = 'a key with a space'; Line = @('my key=value'); Expect = 'npm/npmrc line 1: expected key=value*' }
+        @{ Case = 'an http registry'; Line = @('registry=http://nexus.example.internal/'); Expect = 'npm/npmrc line 1: registry must be an https:// URL' }
+        @{ Case = 'an http scoped registry'; Line = @('', '@corp:registry=http://nexus.example.internal/'); Expect = 'npm/npmrc line 2: @corp:registry must be an https:// URL' }
+        @{ Case = 'an empty registry'; Line = @('registry='); Expect = 'npm/npmrc line 1: registry must be an https:// URL' }
+        @{ Case = 'a relative cafile'; Line = @('cafile=certs/ca.crt'); Expect = 'npm/npmrc line 1: cafile must be an absolute Linux path*' }
+        @{ Case = 'a Windows cafile'; Line = @('cafile=C:\certs\ca.crt'); Expect = 'npm/npmrc line 1: cafile must be an absolute Linux path*' }
+        @{ Case = 'strict-ssl=false'; Line = @('strict-ssl = false'); Expect = 'npm/npmrc line 1: strict-ssl=false is not allowed*' }
+        @{ Case = 'a literal _authToken'; Line = @('registry=https://r.example.internal/', '//r.example.internal/:_authToken=abc123'); Expect = 'literal secret in npm/npmrc line 2: use ${ENV_VAR} or npm login' }
+        @{ Case = 'a literal _auth'; Line = @('_auth=literal-value'); Expect = 'literal secret in npm/npmrc line 1: use ${ENV_VAR} or npm login' }
+        @{ Case = 'a literal _password'; Line = @('//r.example.internal/:_password=literal-value'); Expect = 'literal secret in npm/npmrc line 1: *' }
+        @{ Case = 'a literal password'; Line = @('password=secret'); Expect = 'literal secret in npm/npmrc line 1: *' }
+        @{ Case = 'a token mixing text and a reference'; Line = @('//r.example.internal/:_authToken=x${NPM_TOKEN}'); Expect = 'literal secret in npm/npmrc line 1: *' }
+        @{ Case = 'two references'; Line = @('//r.example.internal/:_authToken=${A}${B}'); Expect = 'literal secret in npm/npmrc line 1: *' }
+        @{ Case = 'an invalid variable name'; Line = @('//r.example.internal/:_authToken=${1TOKEN}'); Expect = 'literal secret in npm/npmrc line 1: *' }
+        @{ Case = 'a $VAR reference without braces'; Line = @('//r.example.internal/:_authToken=$NPM_TOKEN'); Expect = 'literal secret in npm/npmrc line 1: *' }
+        @{ Case = 'an empty token'; Line = @('//r.example.internal/:_authToken='); Expect = 'literal secret in npm/npmrc line 1: *' }
+    ) {
+        $r = @(Test-Npmrc -Line $Line)
+        $r.Count | Should -Be 1
+        $r[0] | Should -BeLike $Expect.Replace('[', '`[').Replace(']', '`]')
+    }
+    It 'never copies a secret value into the messages' {
+        $r = @(Test-Npmrc -Line @('//r.example.internal/:_authToken=s3cr3t-value'))
+        ($r -join ' ') | Should -Not -BeLike '*s3cr3t-value*'
+    }
+    It 'reports every error with its line number' {
+        $r = @(Test-Npmrc -Line @('registry=http://a/', 'strict-ssl=false', 'bad line', 'password=x'))
+        $r.Count | Should -Be 4
+        $r[0] | Should -BeLike '*line 1:*'
+        $r[1] | Should -BeLike '*line 2:*'
+        $r[2] | Should -BeLike '*line 3:*'
+        $r[3] | Should -BeLike '*line 4:*'
+    }
+    It 'refuses a file larger than 64 KiB' {
+        $f = Join-Path $TestDrive 'npmrc-big'
+        [System.IO.File]::WriteAllText($f, ('# ' + ('x' * 65536) + "`n"))
+        $r = @(Test-DevBoxNpmrc -Path $f)
+        $r.Count | Should -Be 1
+        $r[0] | Should -BeLike '*larger than 64 KiB*'
+    }
+    It 'refuses a file that is not UTF-8 text' {
+        $f = Join-Path $TestDrive 'npmrc-latin1'
+        [System.IO.File]::WriteAllBytes($f, [byte[]](0x23, 0x20, 0xE9, 0x0A))
+        @(Test-DevBoxNpmrc -Path $f)[0] | Should -BeLike '*not valid UTF-8*'
+        [System.IO.File]::WriteAllBytes($f, [byte[]](0x61, 0x3D, 0x00, 0x0A))
+        @(Test-DevBoxNpmrc -Path $f)[0] | Should -BeLike '*not a text file*'
+    }
+    It 'is checked by Test-DevBoxConfigFolder' {
+        $cfg = Join-Path $TestDrive ('cfgnpm' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $cfg 'npm') -Force | Out-Null
+        Copy-Item (Join-Path $TemplateDir 'devbox.json') (Join-Path $cfg 'devbox.json')
+        Copy-Item (Join-Path (Join-Path $TemplateDir 'npm') 'npmrc') (Join-Path $cfg 'npm/npmrc')
+        $r = @(Test-DevBoxConfigFolder -ConfigDir $cfg -SchemaDir $SchemaDir)
+        ($r | Where-Object File -EQ 'npm/npmrc').Status | Should -Be 'Ok'
+        Add-Content -Path (Join-Path $cfg 'npm/npmrc') -Value 'strict-ssl=false'
+        $r = @(Test-DevBoxConfigFolder -ConfigDir $cfg -SchemaDir $SchemaDir)
+        ($r | Where-Object File -EQ 'npm/npmrc').Status | Should -Be 'Error'
+        ($r | Where-Object File -EQ 'npm/npmrc').Detail | Should -BeLike '*strict-ssl=false*'
+    }
+    It 'is optional: no result when config/npm/npmrc is absent' {
+        $cfg = Join-Path $TestDrive ('cfgnonpm' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $cfg -Force | Out-Null
+        Copy-Item (Join-Path $TemplateDir 'devbox.json') (Join-Path $cfg 'devbox.json')
+        @(Test-DevBoxConfigFolder -ConfigDir $cfg -SchemaDir $SchemaDir | Where-Object File -EQ 'npm/npmrc').Count | Should -Be 0
+    }
+}
+
 Describe 'SHA256SUMS check' {
     BeforeEach {
         $script:b = Join-Path $TestDrive ('b' + [guid]::NewGuid().ToString('N'))

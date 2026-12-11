@@ -186,6 +186,19 @@ Describe 'Invoke-DevBoxInstaller' {
         @($FakeWsl.Calls).Count | Should -Be 0
     }
 
+    It 'stops before any change when config/npm/npmrc holds a literal token' {
+        Initialize-FakeWsl
+        $b = Initialize-TestBundle
+        New-Item -ItemType Directory -Path (Join-Path $b 'config/npm') -Force | Out-Null
+        Set-Content -Path (Join-Path $b 'config/npm/npmrc') -Value @('registry=https://npm.example.internal/', '//npm.example.internal/:_authToken=abc123')
+        Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+        @($FakeWsl.Calls).Count | Should -Be 0
+        $r = @(Get-DevBoxResult | Where-Object Name -EQ 'config/npm/npmrc')
+        $r[0].Status | Should -Be 'Error'
+        $r[0].Detail | Should -BeLike '*literal secret in npm/npmrc line 2*'
+        $r[0].Detail | Should -Not -BeLike '*abc123*'
+    }
+
     It 'stops before any change when the image hash does not match' {
         Initialize-FakeWsl
         $b = Initialize-TestBundle

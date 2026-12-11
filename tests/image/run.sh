@@ -1,7 +1,7 @@
 #!/bin/bash
 # Image tests (make test). Needs Docker; no Windows.
 #   1. static checks of the repository (pins, Containerfile)
-#   2. toolbox-oci offline (--network none): JDKs, Maven, Kilo, devbox commands, IDE staging
+#   2. toolbox-oci offline (--network none): JDKs, Maven, Node.js/npm, Kilo, devbox commands, IDE staging
 #   3. toolbox-oci with network: toolchains sample projects (Maven downloads plugins)
 #   4. the exported .wsl rootfs: normalisation, wsl.conf, devbox check in the imported rootfs
 # Env (set by the Makefile): VERSION OCI_IMAGE WSL_FILE BASE_IMAGE SOURCE_DATE_EPOCH
@@ -26,7 +26,7 @@ echo "### toolbox-oci offline: $OCI_IMAGE"
 if $DOCKER image inspect "$OCI_IMAGE" >/dev/null 2>&1; then
     $DOCKER run --rm --network none \
         -e EXPECT_VERSION="$VERSION" -e EXPECT_KILO_VERSION="$(pin KILO_VERSION)" \
-        -e EXPECT_MAVEN_VERSION="$(pin MAVEN_VERSION)" \
+        -e EXPECT_MAVEN_VERSION="$(pin MAVEN_VERSION)" -e EXPECT_NODE_VERSION="$(pin NODE_VERSION)" \
         -v "$here:/tests:ro" -v "$repo/config-templates:/config-templates:ro" \
         "$OCI_IMAGE" /tests/in-container/oci-offline.sh || rc=1
 else

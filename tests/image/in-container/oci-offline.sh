@@ -51,6 +51,23 @@ done
 check_eq "Maven global toolchains link" /etc/maven/toolchains.xml "$(readlink /opt/maven/conf/toolchains.xml)"
 check_eq "Maven global settings link" /etc/maven/settings.xml "$(readlink /opt/maven/conf/settings.xml)"
 
+section "Node.js and npm (#48, #49)"
+check_eq "node --version (offline)" "v${EXPECT_NODE_VERSION}" "$(node --version 2>&1)"
+check_match "npm --version (offline)" '^[0-9]+\.[0-9]+\.[0-9]+$' "$(cd / && npm --version 2>&1)"
+check_match "npx --version (offline)" '^[0-9]+\.[0-9]+\.[0-9]+$' "$(cd / && npx --version 2>&1)"
+check_eq "node is the packaged binary" /opt/node/bin/node "$(readlink -f "$(command -v node)")"
+check_eq "devbox-node owns /opt/node/bin/node" devbox-node "$(dpkg -S /opt/node/bin/node | cut -d: -f1)"
+check_eq "npm global config is /etc/npmrc" /etc/npmrc "$(readlink /opt/node/etc/npmrc)"
+check_eq "/etc/npmrc root:root 644" "root:root 644" "$(stat -c '%U:%G %a' /etc/npmrc)"
+check_eq "default registry from devbox-org-config" "https://registry.npmjs.org/" "$(cd / && npm config get registry)"
+check_eq "npm update notifier off" false "$(cd / && npm config get update-notifier)"
+check_eq "npm cafile is the system bundle" /etc/ssl/certs/ca-certificates.crt "$(cd / && npm config get cafile)"
+check_fails "no corepack" test -e /opt/node/bin/corepack
+check_fails "no Node.js headers shipped" test -e /opt/node/include
+check "NODE_EXTRA_CA_CERTS in /etc/environment" grep -qx 'NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt' /etc/environment
+check_eq "NODE_EXTRA_CA_CERTS in login shells" /etc/ssl/certs/ca-certificates.crt "$(env -i bash -lc 'echo $NODE_EXTRA_CA_CERTS')"
+check "dpkg --verify devbox-node" dpkg --verify devbox-node
+
 section "base tools (#15)"
 for c in git git-lfs curl unzip zip jq yq make gcc g++ ssh gpg python3; do
     check "command $c" command -v "$c"
@@ -58,7 +75,7 @@ done
 check "git lfs is initialised system-wide" bash -c 'git config --system --get filter.lfs.process'
 
 section "devbox packages (#39)"
-for p in devbox-base devbox-java devbox-kilo devbox-org-config; do
+for p in devbox-base devbox-java devbox-kilo devbox-node devbox-org-config; do
     check_eq "package $p installed at ${EXPECT_VERSION}" "${EXPECT_VERSION}" "$(dpkg-query -W -f='${Version}' "$p")"
 done
 check "dpkg --verify devbox-base" dpkg --verify devbox-base
@@ -103,7 +120,7 @@ check_eq "dev is not in sudo group" "" "$(id -nG dev | tr ' ' '\n' | grep -x sud
 section "apply-config with the templates (#14, #17, #20, #24)"
 work=$(mktemp -d)
 mkdir -p "$work/config/certs"
-cp -R /config-templates/maven /config-templates/kilo "$work/config/"
+cp -R /config-templates/maven /config-templates/kilo /config-templates/npm "$work/config/"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -subj "/CN=DevBox Test Root CA" -days 30 \
     -out "$work/config/certs/Test-Root.crt" 2>/dev/null
 printf '{"distroName":"DevBox","proxy":{"http":"http://proxy.example.internal:8080","https":"http://proxy.example.internal:8080","noProxy":"localhost,127.0.0.1,.example.internal"}}\n' > "$work/config/devbox.json"
@@ -130,10 +147,31 @@ for v in 8 17 21; do
     [[ -f $store ]] || store=/usr/lib/jvm/temurin-$v/jre/lib/security/cacerts
     check "CA in temurin-$v truststore" /usr/lib/jvm/temurin-$v/bin/keytool -list -keystore "$store" -storepass changeit -alias devbox-test-root-1
 done
+check "npmrc installed as /etc/npmrc" cmp /config-templates/npm/npmrc /etc/npmrc
+check_eq "npm registry from the template" "https://nexus.example.internal/repository/npm-proxy/" "$(runuser -u dev -- bash -lc 'cd ~ && npm config get registry')"
+check_eq "npm global prefix is the user home" /home/dev/.local "$(runuser -u dev -- bash -lc 'cd ~ && npm config get prefix')"
+check_match "\$HOME/.local/bin on the PATH of login shells" '(^|:)/home/dev/\.local/bin(:|$)' "$(runuser -u dev -- bash -lc 'echo $PATH')"
+proj=$(mktemp -d /home/dev/npmproj.XXXX)
+mkdir -p "$proj/lib" "$proj/app"
+printf '{"name":"devbox-lib","version":"1.0.0","main":"index.js"}\n' > "$proj/lib/package.json"
+printf 'module.exports = () => "NPM-LOCAL-OK";\n' > "$proj/lib/index.js"
+printf '{"name":"devbox-app","version":"1.0.0","private":true,"dependencies":{"devbox-lib":"file:../lib"},"scripts":{"hello":"node -e \\"console.log(require(\x27devbox-lib\x27)())\\""}}\n' > "$proj/app/package.json"
+chown -R dev:dev "$proj"
+out=$(runuser -u dev -- bash -lc "cd '$proj/app' && npm install --offline --no-audit --no-fund >/dev/null && npm run --silent hello" 2>&1)
+check_eq "offline npm install of a local dependency and npm run" NPM-LOCAL-OK "$out"
+out=$(runuser -u dev -- bash -lc "cd '$proj/lib' && npm install -g --offline . >/dev/null && command -v devbox-lib >/dev/null; ls ~/.local/lib/node_modules" 2>&1)
+check_match "npm install -g goes to ~/.local (no root needed)" 'devbox-lib' "$out"
+bad=$(mktemp -d)
+mkdir -p "$bad/config/npm"
+printf 'registry=https://r.example.internal/\n//r.example.internal/:_authToken=npm_literal\n' > "$bad/config/npm/npmrc"
+out=$(tar -C "$bad" -cf - config | devbox apply-config 2>&1)
+check_match "apply-config refuses a literal npm token" 'literal secret in npm/npmrc line 2' "$out"
+check_fails "literal token value not echoed" grep -q npm_literal <<<"$out"
+check "/etc/npmrc unchanged after the refused config" cmp /config-templates/npm/npmrc /etc/npmrc
 check "proxy in /etc/environment" grep -qx 'https_proxy=http://proxy.example.internal:8080' /etc/environment
 check "proxy in /etc/profile.d" grep -q 'no_proxy=localhost,127.0.0.1,.example.internal' /etc/profile.d/devbox-proxy.sh
 check "telemetry line kept in /etc/environment" grep -qx 'KILO_TELEMETRY_LEVEL=off' /etc/environment
-sums() { sha256sum /etc/maven/settings.xml /etc/kilo/kilo.jsonc /etc/kilo/rules/* /etc/environment /etc/ssl/certs/ca-certificates.crt /usr/lib/jvm/temurin-*/lib/security/cacerts /usr/lib/jvm/temurin-8/jre/lib/security/cacerts /home/dev/.m2/settings.xml; }
+sums() { sha256sum /etc/npmrc /etc/maven/settings.xml /etc/kilo/kilo.jsonc /etc/kilo/rules/* /etc/environment /etc/ssl/certs/ca-certificates.crt /usr/lib/jvm/temurin-*/lib/security/cacerts /usr/lib/jvm/temurin-8/jre/lib/security/cacerts /home/dev/.m2/settings.xml; }
 before=$(sums)
 out=$(tar -C "$work" -cf - config | devbox apply-config 2>&1)
 check_match "second apply-config: nothing changed" 'nothing changed' "$out"
@@ -194,10 +232,11 @@ check_match "only the internal model is listed" '^internal/coder-large$' "$(runu
 section "selftest (#26 in-distro part)"
 st=$(runuser -u dev -- devbox selftest --json 2>/dev/null)
 check "selftest prints one JSON object" jq -e 'has("ok") and (.checks | type == "array")' <<<"$st"
-for n in java:8 java:17 java:21 maven:jdk8 maven:jdk17 maven:jdk21 kilo:version kilo:managed-config-loaded kilo:mcp-managed-only llm:endpoint wsl.conf:user.default; do
+for n in node:version npm:version java:8 java:17 java:21 maven:jdk8 maven:jdk17 maven:jdk21 kilo:version kilo:managed-config-loaded kilo:mcp-managed-only llm:endpoint wsl.conf:user.default; do
     check_eq "selftest $n ok" true "$(jq -r --arg n "$n" '.checks[] | select(.name == $n) | .ok' <<<"$st")"
 done
 check_eq "selftest maven:mirror fails offline" false "$(jq -r '.checks[] | select(.name == "maven:mirror") | .ok' <<<"$st")"
+check_eq "selftest npm:registry fails offline" false "$(jq -r '.checks[] | select(.name == "npm:registry") | .ok' <<<"$st")"
 check_eq "selftest overall not ok offline" false "$(jq -r .ok <<<"$st")"
 # A user-defined MCP server is reported.
 cat > /home/dev/.config/kilo/kilo.jsonc <<'JSON'
