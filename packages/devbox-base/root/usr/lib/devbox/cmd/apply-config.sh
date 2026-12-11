@@ -2,7 +2,7 @@
 # devbox apply-config [--dir DIR] [--source NAME]
 # Applies a bundle config/ folder (and an optional ide/ folder) read as a tar on stdin, or from
 # DIR (issue #24). Accepted tar layouts: config/... and ide/... at the root, the content of
-# config/ at the root (devbox.json, certs/, maven/, kilo/), or one devbox-bundle-*/ folder.
+# config/ at the root (devbox.json, certs/, maven/, npm/, kilo/), or one devbox-bundle-*/ folder.
 # Idempotent: applying the same input twice leaves the system unchanged.
 
 # shellcheck source=packages/devbox-base/root/usr/lib/devbox/cmd/ide.sh
@@ -95,6 +95,16 @@ apply_maven() {
         if install_file "$src" "$dest" 0600 "$user:$group"; then CHANGED+=("$dest"); fi
     fi
     sha256sum < "$src" | cut -d' ' -f1 > "$DEVBOX_STATE/m2-settings.sha256"
+}
+
+apply_npm() {
+    local src=$1 stage=$2 err
+    # Validated with the same rules as the installer (Test-DevBoxNpmrc); written with LF, no BOM.
+    if ! "${PYLIB[@]}" npmrc-check "$src" > "$stage/npmrc" 2>"$stage/npmrc.err"; then
+        err=$(tr '\n' ';' < "$stage/npmrc.err")
+        die 1 "npm/npmrc is invalid: ${err%;}"
+    fi
+    if install_file "$stage/npmrc" /etc/npmrc 0644; then CHANGED+=("/etc/npmrc"); fi
 }
 
 apply_kilo() {
@@ -208,7 +218,7 @@ main_apply_config() {
     fi
     if [[ -d $root/config ]]; then
         cfg=$root/config
-    elif [[ -e $root/devbox.json || -d $root/kilo || -d $root/maven || -d $root/certs ]]; then
+    elif [[ -e $root/devbox.json || -d $root/kilo || -d $root/maven || -d $root/npm || -d $root/certs ]]; then
         cfg=$root
     fi
     [[ -d $root/ide ]] && ide=$root/ide
@@ -219,6 +229,7 @@ main_apply_config() {
     if [[ -n $cfg ]]; then
         [[ -d $cfg/certs ]] && apply_certs "$cfg/certs" "$work/stage"
         [[ -f $cfg/maven/settings.xml ]] && apply_maven "$cfg/maven/settings.xml" "$user"
+        [[ -f $cfg/npm/npmrc ]] && apply_npm "$cfg/npm/npmrc" "$work/stage"
         [[ -d $cfg/kilo ]] && apply_kilo "$cfg/kilo" "$work/stage"
         [[ -f $cfg/devbox.json ]] && apply_proxy "$cfg/devbox.json" "$work/stage"
     fi

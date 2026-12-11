@@ -10,9 +10,30 @@ without mounting any Windows drive.
 | `kilo/kilo.jsonc` | image | `schemas/kilo.schema.json` (comments and trailing commas allowed; warning if the schema is missing) |
 | `kilo/rules/*.md` | image | not validated (plain Markdown) |
 | `maven/settings.xml` | image | XML well-formedness, root element `<settings>`, DTDs refused |
+| `npm/npmrc` | image | optional; `key=value` lines, https registries, absolute `cafile`, no `strict-ssl=false`, tokens only as `${ENV_VAR}` (see [below](#npmnpmrc)) |
 | `certs/*.crt` | IT | PEM format (see [certs/README.md](certs/README.md)) |
 
 Any other `*.json` / `*.jsonc` file is checked for syntax only.
+
+## `npm/npmrc`
+
+Global npm configuration, installed by `devbox apply-config` as `/etc/npmrc` (root-owned, 0644);
+the Node.js of the image reads it as its global config. Optional: remove the file if your team
+does not use npm. Filling it in: [admin guide](../docs/admin-guide.md#24-npmnpmrc-internal-npm-registry).
+
+The installer and `devbox apply-config` apply the same rules (the installer stops before any
+change, with the line number):
+
+| Rule | Example of a rejected line |
+|------|----------------------------|
+| At most 64 KiB of UTF-8 text | |
+| Blank lines and lines starting with `#` or `;` are comments; every other line is `key=value` (no spaces inside the key, spaces around `=` allowed) | `registry` |
+| `registry` and every `<scope>:registry` must be an `https://` URL | `registry=http://nexus.example.internal/repository/npm-proxy/` |
+| `cafile` must be an absolute Linux path | `cafile=C:\certs\ca.crt` |
+| TLS verification stays on | `strict-ssl=false` |
+| Keys ending in `_authToken`, `_auth` or `_password`, and `password`, hold exactly one `${ENV_VAR}` reference, never a literal value | `//nexus.example.internal/repository/npm-proxy/:_authToken=abc123` |
+
+Error messages never contain the value of a line, so a pasted token does not end up in the log.
 
 ## `devbox.json`
 

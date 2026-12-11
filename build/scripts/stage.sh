@@ -3,6 +3,7 @@
 # Usage: stage.sh <download-cache> <staging-dir>
 #   <staging>/java  -> usr/lib/jvm/temurin-{8,17,21}, opt/maven, usr/bin/mvn
 #   <staging>/kilo  -> opt/kilo, usr/bin/kilo
+#   <staging>/node  -> opt/node, usr/bin/{node,npm,npx}, opt/node/etc/npmrc -> /etc/npmrc
 set -euo pipefail
 dl=$1 st=$2
 rm -rf "$st"
@@ -36,3 +37,19 @@ tar -xzf "$dl/KILO" -C "$st/kilo/opt/kilo" --no-same-owner
 ln -s /opt/kilo/kilo "$st/kilo/usr/bin/kilo"
 ln -s /opt/kilo/kilo "$st/kilo/usr/bin/kilocode"
 echo "stage: kilo $("$st/kilo/opt/kilo/kilo" --version)"
+
+mkdir -p "$st/node/opt/node" "$st/node/usr/bin"
+tar -xzf "$dl/NODE" -C "$st/node/opt/node" --strip-components=1 --no-same-owner
+[[ -x $st/node/opt/node/bin/node ]] || { echo "stage: node binary missing from the release archive" >&2; exit 1; }
+# Headers, man pages and docs are not needed at run time; corepack (if any) would download
+# package managers at run time, which the toolbox never does.
+rm -rf "$st/node/opt/node/include" "$st/node/opt/node/share/doc" "$st/node/opt/node/lib/node_modules/corepack" \
+    "$st/node/opt/node/bin/corepack"
+# npm reads its global config from <prefix>/etc/npmrc: managed as /etc/npmrc by devbox apply-config.
+mkdir -p "$st/node/opt/node/etc"
+ln -s /etc/npmrc "$st/node/opt/node/etc/npmrc"
+for c in node npm npx; do
+    ln -s "/opt/node/bin/$c" "$st/node/usr/bin/$c"
+done
+# (node itself needs libstdc++, which the fetch stage does not have: checked by the image tests)
+echo "stage: node staged in $st/node/opt/node"

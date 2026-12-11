@@ -1,12 +1,13 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs, upgrades, reconfigures or removes the DevBox WSL2 developer toolbox. No admin rights needed.
+    Installs, upgrades, reconfigures or removes the DevBox WSL2 developer toolbox (JDKs, Maven, Node.js/npm,
+    Kilo CLI). No admin rights needed.
 
 .DESCRIPTION
     Reads the toolbox-wsl-<version>.wsl image, SHA256SUMS, schemas/ and config/ from its own folder
     (the install bundle), then:
-      1. validates config/ (JSON/JSONC against schemas/, Maven XML, PEM certificates),
+      1. validates config/ (JSON/JSONC against schemas/, Maven XML, npm/npmrc, PEM certificates),
       2. checks the computer (Windows build, WSL >= 2.4.4, WSL 2 default, virtualization, signature),
       3. verifies the image (SHA-256, cosign bundle when cosign.exe is available),
       4. installs it with "wsl --install --from-file" (fallback "wsl --import"), or upgrades side by

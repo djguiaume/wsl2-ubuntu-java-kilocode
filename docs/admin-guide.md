@@ -26,6 +26,7 @@ devbox-bundle-<version>/
     devbox.json
     certs/*.crt
     maven/settings.xml
+    npm/npmrc                       # optional
     kilo/kilo.jsonc
     kilo/rules/*.md
   ide/                              # optional, pre-seeded IDE payloads (section 3)
@@ -64,6 +65,7 @@ Validation rules applied by the installer:
 | `devbox.json` | `schemas/devbox.schema.json` (unknown keys rejected) | install stops |
 | `kilo/kilo.jsonc` | `schemas/kilo.schema.json` (comments and trailing commas allowed) | install stops; warning only if the schema is missing |
 | `maven/settings.xml` | well-formed XML, root `<settings>`, no DTD | install stops |
+| `npm/npmrc` (optional) | `key=value` lines, https registries, absolute `cafile`, no `strict-ssl=false`, no literal token ([rules](../config-templates/README.md#npmnpmrc)) | install stops |
 | `certs/*.crt` | PEM | install stops |
 | `kilo/rules/*.md` | none (Markdown) | |
 
@@ -91,7 +93,7 @@ inspection), the repository manager, the LLM gateway and MCP servers, as **PEM**
 `devbox apply-config` installs them:
 
 - into the system store (`/usr/local/share/ca-certificates/devbox/`, `update-ca-certificates`),
-  used by curl, git, apt, and by Kilo (Node.js uses the system store);
+  used by curl, git, apt, npm (`cafile` in `npm/npmrc`), and by Kilo (Node.js uses the system store);
 - into the `cacerts` truststore of **every** JDK (aliases `devbox-*`), used by Maven.
 
 The set is replaced as a whole: removing a file and re-applying removes the certificate. See
@@ -115,7 +117,53 @@ user, unless the user has edited that copy. The template is commented; fill in:
 Toolchains for the three JDKs (`/etc/maven/toolchains.xml`) are part of the image; there is
 nothing to configure.
 
-### 2.4 `kilo/kilo.jsonc`: provider, models, permissions, MCP
+### 2.4 `npm/npmrc`: internal npm registry
+
+Node.js (LTS, in `/opt/node`) and npm are part of the image. `devbox apply-config` installs this
+file as the global npm configuration `/etc/npmrc` (root-owned, 0644). It is optional: without it
+npm keeps the image defaults, which point at the public registry and therefore fail in a
+restricted enterprise environment. The template is commented; fill in:
+
+1. **`registry`**: the one internal npm repository that proxies the public registry, with the
+   trailing `/`. npm then never contacts the public registry directly.
+
+   ```ini
+   # Nexus Repository (npm proxy, or an npm group that includes it)
+   registry=https://nexus.example.internal/repository/npm-proxy/
+   # JFrog Artifactory (npm remote, or a virtual repository that includes it)
+   registry=https://artifactory.example.internal/artifactory/api/npm/npm-remote/
+   ```
+
+   Internal packages published under a scope can use another repository:
+   `@myteam:registry=https://nexus.example.internal/repository/npm-internal/`. Every registry
+   must be `https://`.
+2. **`cafile`**: keep `/etc/ssl/certs/ca-certificates.crt`. It is the system bundle of the distro,
+   which contains every certificate of `config/certs/` after `apply-config` (section 2.2): add CA
+   certificates there, never in this file. Keep `strict-ssl=true` (`false` is refused).
+3. **Proxy**: npm reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` set from `devbox.json` `proxy`.
+   Put the registry host in `noProxy` if it is reached directly. Uncomment `proxy` /
+   `https-proxy` / `noproxy` only when npm needs a different proxy.
+4. **Authentication**: prefer anonymous read access to the proxy repository. Otherwise, never put
+   a token in the bundle (the installer refuses literal values). Two options:
+   - a reference to an environment variable each developer sets in their shell, for the exact
+     registry URL without `https:`:
+
+     ```ini
+     //nexus.example.internal/repository/npm-proxy/:_authToken=${NPM_TOKEN}
+     ```
+
+     npm stops with an error while `NPM_TOKEN` is not set, so use this only if every user has
+     a token;
+   - no auth line, and each developer runs `npm login --registry <url>`, which stores the token in
+     their own `~/.npmrc` (Nexus: enable the *npm Bearer Token Realm*).
+5. Keep `prefix=${HOME}/.local` (global installs go to the user home, `/opt/node` is root-owned)
+   and `update-notifier=false`, `fund=false`, `audit=false` (no calls to public services; set
+   `audit=true` only if your repository manager serves the npm audit endpoint).
+
+Developers' `~/.npmrc` and project `.npmrc` files override `/etc/npmrc`. Check the result in the
+distro with `npm config get registry` and the self-test check `npm:registry`.
+
+### 2.5 `kilo/kilo.jsonc`: provider, models, permissions, MCP
 
 `devbox apply-config` merges this file over the built-in baseline and installs the result as the
 **managed** configuration `/etc/kilo/kilo.jsonc` (root-owned, 0644). Kilo gives it precedence
@@ -153,7 +201,7 @@ Read-Host -AsSecureString | ConvertFrom-SecureString -AsPlainText |
 (`ConvertFrom-SecureString -AsPlainText` needs PowerShell 7; the value never appears on a command
 line.)
 
-### 2.5 `kilo/rules/*.md`: team rules
+### 2.6 `kilo/rules/*.md`: team rules
 
 Every Markdown file is copied to `/etc/kilo/rules/` and loaded in every Kilo session (CLI, VS Code,
 JetBrains). Use them for coding conventions, "Maven only", data-handling rules and anything the
@@ -256,7 +304,7 @@ host: [host-policy.md](host-policy.md). In short:
 `devbox check --json` compares the running distro with the isolation baseline (`/etc/wsl.conf`
 keys and ownership, no Windows mounts, interop off, no Windows `PATH`, default user not root, root
 password locked, managed Kilo config present and locked, telemetry off). `devbox selftest --json`
-adds the toolchain, Maven mirror, Kilo and LLM endpoint checks. Output:
+adds the toolchain, Maven mirror, npm registry, Kilo and LLM endpoint checks. Output:
 `{"ok": bool, "checks": [{"name", "ok", "detail"}]}`, exit code non-zero on failure.
 
 Distros are registered **per user**, so the check must run in the **logged-on user's context**

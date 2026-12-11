@@ -922,10 +922,74 @@ function Test-XmlWellFormed {
     }
 }
 
+function Test-DevBoxNpmrc {
+    <#
+    .SYNOPSIS
+        Checks config/npm/npmrc (installed as /etc/npmrc). Returns the list of errors, empty when valid.
+    .DESCRIPTION
+        Same rules as "devbox apply-config": at most 64 KiB of UTF-8 text; blank lines and lines
+        starting with '#' or ';' are comments; every other line is key=value; registry and
+        *:registry must be https:// URLs; cafile must be an absolute Linux path; strict-ssl=false
+        is refused; secrets (*_authToken, *_auth, *_password, password) must be one ${ENV_VAR}
+        reference. Values are never copied into the messages (they may be secrets).
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$DisplayName = 'npm/npmrc'
+    )
+    $errors = New-Object System.Collections.Generic.List[string]
+    $item = Get-Item -LiteralPath $Path
+    if ($item.Length -gt 65536) {
+        $errors.Add(('{0}: larger than 64 KiB' -f $DisplayName))
+        return $errors.ToArray()
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($item.FullName)
+    try { $text = (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes) }
+    catch {
+        $errors.Add(('{0}: not valid UTF-8 text' -f $DisplayName))
+        return $errors.ToArray()
+    }
+    if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+    if ($text.IndexOf([char]0) -ge 0) {
+        $errors.Add(('{0}: not a text file (NUL character)' -f $DisplayName))
+        return $errors.ToArray()
+    }
+    $secretKey = '(_authToken|_auth|_password)$|^password$'
+    $envRef = '^\$\{[A-Za-z_][A-Za-z0-9_]*\}$'
+    $lines = $text -split "`r?`n"
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $n = $i + 1
+        $line = $lines[$i].Trim()
+        if ($line -eq '' -or $line.StartsWith('#') -or $line.StartsWith(';')) { continue }
+        if ($line -notmatch '^([^=\s]+)\s*=\s*(.*)$') {
+            $errors.Add(('{0} line {1}: expected key=value (key without spaces)' -f $DisplayName, $n))
+            continue
+        }
+        $key = $Matches[1]
+        $value = $Matches[2]
+        if ($key -eq 'registry' -or $key.EndsWith(':registry')) {
+            if ($value -notmatch '^https://\S+$') { $errors.Add(('{0} line {1}: {2} must be an https:// URL' -f $DisplayName, $n, $key)) }
+        }
+        elseif ($key -eq 'cafile') {
+            if (-not $value.StartsWith('/')) { $errors.Add(('{0} line {1}: cafile must be an absolute Linux path (starting with /)' -f $DisplayName, $n)) }
+        }
+        elseif ($key -eq 'strict-ssl') {
+            if ($value -eq 'false') { $errors.Add(('{0} line {1}: strict-ssl=false is not allowed (TLS verification must stay on)' -f $DisplayName, $n)) }
+        }
+        elseif ($key -match $secretKey) {
+            if ($value -notmatch $envRef) { $errors.Add(('literal secret in {0} line {1}: use ${{ENV_VAR}} or npm login' -f $DisplayName, $n)) }
+        }
+    }
+    return $errors.ToArray()
+}
+
 function Test-DevBoxConfigFolder {
     <#
     .SYNOPSIS
-        Validates the config folder: JSON/JSONC files against schemas, XML well-formedness, PEM certs.
+        Validates the config folder: JSON/JSONC files against schemas, XML well-formedness, npm/npmrc,
+        PEM certs.
     .OUTPUTS
         Objects @{ File; Status (Ok|Warn|Error); Detail }.
     #>
@@ -995,6 +1059,13 @@ function Test-DevBoxConfigFolder {
         $err = Test-XmlWellFormed -Path $f.FullName -ExpectedRoot $root
         if ($err) { $results.Add([pscustomobject]@{ File = $rel; Status = 'Error'; Detail = ('invalid XML: ' + $err) }) }
         else { $results.Add([pscustomobject]@{ File = $rel; Status = 'Ok'; Detail = 'XML well-formed' }) }
+    }
+    # npm global config (optional): same rules as devbox apply-config.
+    $npmrc = Join-Path (Join-Path $ConfigDir 'npm') 'npmrc'
+    if (Test-Path -LiteralPath $npmrc -PathType Leaf) {
+        $errs = @(Test-DevBoxNpmrc -Path $npmrc)
+        if ($errs.Count -gt 0) { $results.Add([pscustomobject]@{ File = 'npm/npmrc'; Status = 'Error'; Detail = ($errs -join '; ') }) }
+        else { $results.Add([pscustomobject]@{ File = 'npm/npmrc'; Status = 'Ok'; Detail = 'npm config valid' }) }
     }
     # Certificates (PEM).
     $certDir = Join-Path $ConfigDir 'certs'
@@ -1580,7 +1651,7 @@ function Invoke-DevBoxApplyConfig {
         if ($tar) { Remove-Item -LiteralPath $tar -Force -ErrorAction SilentlyContinue }
     }
     if ($code -eq 0) {
-        Add-DevBoxResult -Name 'Apply config' -Status Ok -Detail 'certificates, Maven and Kilo configuration applied'
+        Add-DevBoxResult -Name 'Apply config' -Status Ok -Detail 'certificates, Maven, npm and Kilo configuration applied'
         return $true
     }
     Add-DevBoxResult -Name 'Apply config' -Status Error -Detail ("devbox apply-config failed with exit code $code")
