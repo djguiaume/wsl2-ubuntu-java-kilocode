@@ -56,7 +56,10 @@ Describe 'Invoke-DevBoxInstaller' {
         Mock -ModuleName DevBox Get-DevBoxHypervisorInfo { [pscustomobject]@{ HypervisorPresent = $true; FirmwareEnabled = $false } }
         Mock -ModuleName DevBox Get-DevBoxScriptSignature { [pscustomobject]@{ Status = 'NotSigned'; Signer = ''; ExecutionPolicy = 'RemoteSigned' } }
         Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = 'Valid'; Signer = 'CN=Example IT'; Thumbprint = 'AB12'; TrustedPublisher = $true } }
-        Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } }
+        Mock -ModuleName DevBox Invoke-CosignExe {
+            if ($ArgumentList[0] -eq 'version') { return [pscustomobject]@{ ExitCode = 0; Output = @('GitVersion:    v2.4.1') } }
+            [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') }
+        }
         Mock -ModuleName DevBox Test-DevBoxInteractive { $false }
         $script:HomeDir = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $HomeDir | Out-Null
@@ -304,6 +307,24 @@ Describe 'Invoke-DevBoxInstaller' {
             @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 1
             @(Get-DevBoxResult | Where-Object { $_.Status -eq 'Warn' -and $_.Detail -like 'SKIPPED with -SkipSignatureCheck*' }).Count | Should -Be 1
             Get-Content -Raw (Get-DevBoxLogPath) | Should -BeLike '*SKIPPED with -SkipSignatureCheck*'
+        }
+        It 'refuses a cosign.exe that does not match verification.cosignSha256 (#66)' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle -Prepare { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.verification.cosignSha256 = ('0' * 64) } }
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 0
+            @(Get-DevBoxResult | Where-Object { $_.Name -eq 'cosign' -and $_.Status -eq 'Error' }).Count | Should -Be 1
+        }
+        It 'uses the pinned cosign deployed by device management (verification.cosignPath)' {
+            Initialize-FakeWsl
+            $deployed = Join-Path $TestDrive ('ProgramFiles-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $deployed | Out-Null
+            Set-Content -Path (Join-Path $deployed 'cosign.exe') -Value 'deployed cosign'
+            $deployedHash = (Get-FileHash -LiteralPath (Join-Path $deployed 'cosign.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $b = Initialize-TestBundle -NoCosign -Prepare { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.verification.cosignPath = (Join-Path $deployed 'cosign.exe'); $j.verification.cosignSha256 = $deployedHash; $j.verification.cosignVersion = '2.4.1' } }
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'dm') | Should -Be 0
+            Should -Invoke -ModuleName DevBox Invoke-CosignExe -ParameterFilter { $Path -eq (Join-Path $deployed 'cosign.exe') -and $ArgumentList[0] -eq 'verify-blob' } -Times 1 -Exactly
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Status | Should -Be 'Ok'
         }
         It 'refuses -RequireSignature together with -SkipSignatureCheck' {
             Initialize-FakeWsl

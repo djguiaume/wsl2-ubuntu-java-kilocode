@@ -311,9 +311,21 @@ function Invoke-CosignExe {
 }
 
 function Find-CosignExe {
+    <#
+    .SYNOPSIS
+        Finds cosign: the path configured by IT (verification.cosignPath, for example a copy
+        deployed by device management), else the bundle folder, else PATH. A configured path that
+        does not exist returns $null: no fallback (#66).
+    #>
     [CmdletBinding()]
     [OutputType([string])]
-    param([Parameter(Mandatory = $true)][string]$BundleDir)
+    param([Parameter(Mandatory = $true)][string]$BundleDir, [string]$ConfiguredPath)
+    if ($ConfiguredPath) {
+        $p = [Environment]::ExpandEnvironmentVariables($ConfiguredPath)
+        if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $BundleDir $p }
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return (Resolve-Path -LiteralPath $p).ProviderPath }
+        return $null
+    }
     foreach ($n in @('cosign.exe', 'cosign')) {
         $local = Join-Path $BundleDir $n
         if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
@@ -1512,6 +1524,53 @@ function Find-SigstoreBundle {
     return $null
 }
 
+function ConvertFrom-CosignVersionOutput {
+    <#
+    .SYNOPSIS
+        Reads the version from "cosign version" (GitVersion: v2.4.1) or its JSON form.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Text)
+    $m = [regex]::Match((@($Text) -join "`n"), '(?i)"?gitVersion"?\s*[:=]\s*"?v?([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+function Test-DevBoxCosignPin {
+    <#
+    .SYNOPSIS
+        Checks cosign against verification.cosignSha256 and verification.cosignVersion (#66).
+    .DESCRIPTION
+        With a pin, a different SHA-256 or version is an error (the binary is not run when its hash
+        does not match). Without a pin, the path, SHA-256 and version found are logged as a warning.
+    .OUTPUTS
+        @{ Status = Ok|Warn|Error; Detail }
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path, [AllowNull()]$Verification)
+    $pinHash = ([string](Get-JsonProperty -Object $Verification -Name 'cosignSha256' -Default '')).Trim().ToLowerInvariant()
+    $pinVersion = ([string](Get-JsonProperty -Object $Verification -Name 'cosignVersion' -Default '')).Trim()
+    if ($pinVersion.StartsWith('v')) { $pinVersion = $pinVersion.Substring(1) }
+    try { $hash = Get-DevBoxFileSha256 -Path $Path }
+    catch { return [pscustomobject]@{ Status = 'Error'; Detail = ('cannot read ' + $Path + ': ' + $_.Exception.Message) } }
+    if ($pinHash -and $hash -ne $pinHash) {
+        return [pscustomobject]@{ Status = 'Error'; Detail = ('refusing ' + $Path + ': SHA-256 ' + $hash + ' does not match the pinned verification.cosignSha256 ' + $pinHash) }
+    }
+    $r = Invoke-CosignExe -Path $Path -ArgumentList @('version')
+    $version = ConvertFrom-CosignVersionOutput -Text $r.Output
+    $shown = $version
+    if (-not $shown) { $shown = 'unknown' }
+    if ($pinVersion -and $version -ne $pinVersion) {
+        return [pscustomobject]@{ Status = 'Error'; Detail = ('refusing ' + $Path + ': version ' + $shown + ' is not the pinned verification.cosignVersion ' + $pinVersion) }
+    }
+    $found = $Path + ', version ' + $shown + ', SHA-256 ' + $hash
+    if (-not $pinHash) {
+        return [pscustomobject]@{ Status = 'Warn'; Detail = ($found + '; not pinned: set verification.cosignSha256 (and cosignVersion) in devbox.json') }
+    }
+    return [pscustomobject]@{ Status = 'Ok'; Detail = ($found + ' (pinned)') }
+}
+
 function Test-BundleSignature {
     <#
     .SYNOPSIS
@@ -1538,9 +1597,18 @@ function Test-BundleSignature {
     if (-not $sigBundle) {
         return [pscustomobject]@{ Status = 'Error'; Detail = 'no .sigstore.json bundle found for the image: signature cannot be verified' }
     }
-    $cosign = Find-CosignExe -BundleDir $BundleDir
+    $configuredCosign = [string](Get-JsonProperty -Object $Verification -Name 'cosignPath' -Default '')
+    $cosign = Find-CosignExe -BundleDir $BundleDir -ConfiguredPath $configuredCosign
     if (-not $cosign) {
+        if ($configuredCosign) {
+            return [pscustomobject]@{ Status = 'Error'; Detail = ('cosign not found at verification.cosignPath ' + $configuredCosign + ' (no fallback to the bundle folder or PATH): signature cannot be verified') }
+        }
         return [pscustomobject]@{ Status = 'Error'; Detail = 'cosign.exe not found in the bundle folder or PATH: signature cannot be verified. Ask IT to ship cosign.exe.' }
+    }
+    $pin = Test-DevBoxCosignPin -Path $cosign -Verification $Verification
+    Add-DevBoxResult -Name 'cosign' -Status $pin.Status -Detail $pin.Detail
+    if ($pin.Status -eq 'Error') {
+        return [pscustomobject]@{ Status = 'Error'; Detail = 'not verified: cosign does not match its pin (see above)' }
     }
     $identity = [string](Get-JsonProperty -Object $Verification -Name 'certificateIdentityRegexp' -Default '')
     if (-not $identity) { $identity = $script:DefaultCertificateIdentityRegexp }

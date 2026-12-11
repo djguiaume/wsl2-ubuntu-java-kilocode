@@ -449,6 +449,9 @@ Describe 'Test-BundleSignature' {
         $script:wsl = Join-Path $b 'toolbox-wsl-1.2.0.wsl'
         Set-Content -Path $wsl -Value 'x'
         Set-Content -Path ($wsl + '.sigstore.json') -Value '{}'
+        $script:cosign = Join-Path $b 'cosign.exe'
+        Set-Content -Path $cosign -Value 'fake cosign'
+        $null = Initialize-DevBoxLog -Directory $TestDrive
     }
     It 'fails without cosign by default and only warns with -SkipSignatureCheck' {
         Mock -ModuleName DevBox Find-CosignExe { $null }
@@ -457,12 +460,12 @@ Describe 'Test-BundleSignature' {
         (Test-BundleSignature -BundleDir $b -WslFile $wsl -SkipSignatureCheck).Status | Should -Be 'Warn'
     }
     It 'fails without a .sigstore.json bundle' {
-        Mock -ModuleName DevBox Find-CosignExe { 'cosign' }
+        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
         Remove-Item ($wsl + '.sigstore.json')
         (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Error'
     }
     It 'expects the release workflow of this repository when no identity is configured' {
-        Mock -ModuleName DevBox Find-CosignExe { 'cosign' }
+        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
         Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } }
         foreach ($v in @($null, [pscustomobject]@{ certificateIdentityRegexp = '' })) {
             (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Ok'
@@ -474,7 +477,7 @@ Describe 'Test-BundleSignature' {
         [regex]::IsMatch('https://github.com/someone/fork/.github/workflows/release.yml@refs/tags/v1.0.0', '^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$') | Should -BeFalse
     }
     It 'calls cosign verify-blob with the bundle and identity' {
-        Mock -ModuleName DevBox Find-CosignExe { 'C:\b\cosign.exe' }
+        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
         Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } }
         $v = [pscustomobject]@{ certificateIdentityRegexp = '^id$'; offline = $true; trustedRoot = 'trusted_root.json' }
         (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Ok'
@@ -484,9 +487,66 @@ Describe 'Test-BundleSignature' {
         }
     }
     It 'fails when cosign rejects the signature, even without -RequireSignature' {
-        Mock -ModuleName DevBox Find-CosignExe { 'cosign' }
+        Mock -ModuleName DevBox Find-CosignExe { $script:cosign }
         Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 1; Output = @('error: none of the expected identities matched') } }
         (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Error'
+    }
+    Context 'cosign location and pin (#66)' {
+        BeforeEach {
+            Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('  ______', 'GitVersion:    v2.4.1', 'GitCommit:     abc') } } -ParameterFilter { $ArgumentList[0] -eq 'version' }
+            Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } } -ParameterFilter { $ArgumentList[0] -eq 'verify-blob' }
+            $script:cosignHash = (Get-FileHash -LiteralPath $cosign -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        It 'prefers verification.cosignPath, then the bundle folder, then PATH' {
+            $deployed = Join-Path $TestDrive ('dm' + [guid]::NewGuid().ToString('N') + '.exe')
+            Set-Content -Path $deployed -Value 'deployed cosign'
+            Find-CosignExe -BundleDir $b -ConfiguredPath $deployed | Should -Be $deployed
+            Find-CosignExe -BundleDir $b | Should -Be $cosign
+            Find-CosignExe -BundleDir $b -ConfiguredPath 'cosign.exe' | Should -Be $cosign
+        }
+        It 'expands environment variables in verification.cosignPath' {
+            $env:DEVBOX_TEST_COSIGN_DIR = $b
+            try { Find-CosignExe -BundleDir $TestDrive -ConfiguredPath '%DEVBOX_TEST_COSIGN_DIR%/cosign.exe' | Should -Be $cosign }
+            finally { Remove-Item Env:DEVBOX_TEST_COSIGN_DIR }
+        }
+        It 'does not fall back to the bundle or PATH when the configured cosignPath is missing' {
+            Find-CosignExe -BundleDir $b -ConfiguredPath (Join-Path $TestDrive 'missing/cosign.exe') | Should -BeNullOrEmpty
+            $r = Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification ([pscustomobject]@{ cosignPath = (Join-Path $TestDrive 'missing/cosign.exe') })
+            $r.Status | Should -Be 'Error'
+            $r.Detail | Should -BeLike '*verification.cosignPath*no fallback*'
+            Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 0
+        }
+        It 'parses the cosign version (<Case>)' -ForEach @(
+            @{ Case = 'text'; Text = @('GitVersion:    v2.4.1', 'GitCommit: x'); Expected = '2.4.1' }
+            @{ Case = 'json'; Text = @('{"gitVersion": "v2.5.0-rc.1", "gitCommit": "x"}'); Expected = '2.5.0-rc.1' }
+            @{ Case = 'garbage'; Text = @('usage: cosign'); Expected = $null }
+        ) {
+            ConvertFrom-CosignVersionOutput -Text $Text | Should -Be $Expected
+        }
+        It 'logs the path, SHA-256 and version of an unpinned cosign as a warning' {
+            (Test-BundleSignature -BundleDir $b -WslFile $wsl).Status | Should -Be 'Ok'
+            $w = @(Get-DevBoxResult | Where-Object { $_.Name -eq 'cosign' })
+            $w.Status | Should -Be 'Warn'
+            $w.Detail | Should -BeLike ('*cosign.exe, version 2.4.1, SHA-256 ' + $cosignHash + '; not pinned*')
+        }
+        It 'accepts a cosign that matches the pinned SHA-256 and version' {
+            $v = [pscustomobject]@{ cosignSha256 = $cosignHash.ToUpperInvariant(); cosignVersion = 'v2.4.1' }
+            (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Ok'
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Status | Should -Be 'Ok'
+        }
+        It 'refuses, without running it, a cosign whose SHA-256 is not the pinned one' {
+            $v = [pscustomobject]@{ cosignSha256 = ('0' * 64) }
+            $r = Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v
+            $r.Status | Should -Be 'Error'
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Detail | Should -BeLike '*does not match the pinned verification.cosignSha256*'
+            Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 0
+        }
+        It 'refuses a cosign whose version is not the pinned one' {
+            $v = [pscustomobject]@{ cosignSha256 = $cosignHash; cosignVersion = '2.5.0' }
+            (Test-BundleSignature -BundleDir $b -WslFile $wsl -Verification $v).Status | Should -Be 'Error'
+            (@(Get-DevBoxResult | Where-Object Name -EQ 'cosign')).Detail | Should -BeLike '*version 2.4.1 is not the pinned verification.cosignVersion 2.5.0*'
+            Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 0 -ParameterFilter { $ArgumentList[0] -eq 'verify-blob' }
+        }
     }
 }
 

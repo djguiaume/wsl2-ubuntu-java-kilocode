@@ -27,7 +27,7 @@ key has the default shown. Unknown keys are rejected so that typos are caught be
   "proxy": { "http": "", "https": "", "noProxy": "localhost,127.0.0.1,::1" },
   "wslconfig": { "manage": true, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
   "llm": { "apiKeySecretName": "llm-api-key", "apiKeyEnvVar": "DEVBOX_LLM_API_KEY", "promptForApiKey": true },
-  "verification": { "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false },
+  "verification": { "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false, "cosignPath": "", "cosignSha256": "", "cosignVersion": "" },
   "selftest": { "enabled": true }
 }
 ```
@@ -103,6 +103,9 @@ can weaken them.
 | `certificateOidcIssuer` | `https://token.actions.githubusercontent.com` | Expected OIDC issuer. |
 | `trustedRoot` | `""` | Path (relative to the bundle) of a Sigstore `trusted_root.json` for machines without internet access (`--trusted-root`). |
 | `offline` | `false` | Pass `--offline` to cosign (verify with the material in the bundle only). |
+| `cosignPath` | `""` | Explicit path of `cosign.exe`, for example a copy deployed by device management (`%ProgramFiles%\Sigstore\cosign.exe`); environment variables are expanded, a relative path is relative to the bundle. When set, it is the only cosign used: no fallback to the bundle folder or `PATH`. Empty: `cosign.exe` in the bundle folder, then in `PATH`. |
+| `cosignSha256` | `""` | Pinned SHA-256 of `cosign.exe` (64 hex characters). Any other binary is refused before it is run. Empty: the installer logs the path, SHA-256 and version it found as a warning. |
+| `cosignVersion` | `""` | Pinned cosign version, as printed by `cosign version` (`2.4.1` or `v2.4.1`). A different version is refused. |
 | `requireSignature` | (none) | Deprecated and ignored: signatures are always required. Still accepted so that older files stay valid. |
 
 ### `selftest`

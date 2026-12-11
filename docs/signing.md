@@ -186,6 +186,18 @@ this repository on a `v*` tag, never any repository) and stops when `cosign.exe`
 `.sigstore.json` or a valid signature is missing. `verification.requireSignature` in
 `devbox.json` is ignored.
 
+Pin the cosign binary the installer runs (#66): set `verification.cosignSha256` (and
+`cosignVersion`) in `devbox.json` to the `cosign-windows-amd64.exe` you verified, and preferably
+`verification.cosignPath` to a copy deployed by device management rather than one in the bundle
+or in `PATH`. A different binary is refused before it is run. Without a pin the installer logs the
+path, SHA-256 and version of the cosign it used as a warning. Record the hash when you download
+cosign (from the Sigstore GitHub release, checking its own checksums and signature):
+
+```powershell
+(Get-FileHash -Algorithm SHA256 .\cosign.exe).Hash.ToLower()
+.\cosign.exe version
+```
+
 Break-glass: `Install-DevBox.ps1 -SkipSignatureCheck` installs from an unsealed or unsigned bundle
 and without cosign. It is written to the log and to the summary as a warning; files that differ
 from a present seal and `SHA256SUMS` mismatches still stop the installation. Do not use it in

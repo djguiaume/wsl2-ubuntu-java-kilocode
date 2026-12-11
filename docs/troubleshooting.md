@@ -94,7 +94,8 @@ converts line endings (never transfer the bundle in text mode).
 
 | Message | Fix |
 |---------|-----|
-| `[FAIL] cosign.exe not found ... signature cannot be verified` | The image signature is mandatory: IT ships `cosign.exe` in the bundle (and seals it) |
+| `[FAIL] cosign.exe not found ... signature cannot be verified` | The image signature is mandatory: IT ships `cosign.exe` in the bundle (and seals it) or sets `verification.cosignPath` |
+| `[FAIL] cosign: refusing ... does not match the pinned verification.cosignSha256` (or `cosignVersion`) | The cosign found is not the one IT pinned: remove the other `cosign.exe` from `PATH`, or ask IT for the deployed copy |
 | `[FAIL] Seal: devbox-seal.psd1 not found` or `Seal files: ... modified after sealing` | The bundle was not sealed by IT, or a file was changed, removed or added after sealing: get a fresh bundle from IT (see [signing.md](signing.md#seal-the-bundle)) |
 | `no .sigstore.json bundle found for the image` | Ship `toolbox-wsl-<version>.wsl.sigstore.json` next to the image |
 | `cosign verification FAILED` | Always fatal. Wrong identity regexp (fork?), no internet (set `verification.trustedRoot` + `offline: true`), or a tampered image |

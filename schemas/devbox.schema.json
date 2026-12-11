@@ -79,7 +79,10 @@
         "certificateIdentityRegexp": { "type": "string", "minLength": 1, "description": "Expected cosign signer. Default: the release workflow of djguiaume/wsl2-ubuntu-java-kilocode on a v* tag." },
         "certificateOidcIssuer": { "type": "string", "pattern": "^https://" },
         "trustedRoot": { "type": "string" },
-        "offline": { "type": "boolean", "default": false }
+        "offline": { "type": "boolean", "default": false },
+        "cosignPath": { "type": "string", "description": "Explicit path of cosign.exe (environment variables expanded), for example a copy deployed by device management. Preferred over the bundle folder and PATH; no fallback when it does not exist." },
+        "cosignSha256": { "type": "string", "pattern": "^([0-9A-Fa-f]{64})?$", "description": "Pinned SHA-256 of cosign.exe. A different binary is refused." },
+        "cosignVersion": { "type": "string", "pattern": "^(v?[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.+-]*)?$", "description": "Pinned cosign version (output of cosign version)." }
       }
     },
     "selftest": {
