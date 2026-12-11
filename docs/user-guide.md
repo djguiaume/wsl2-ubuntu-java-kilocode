@@ -52,10 +52,11 @@ The installer then:
 1. validates the `config/` folder prepared by IT,
 2. checks your computer (Windows build, WSL version, WSL 2 default, virtualization, script
    signature),
-3. verifies the image against `SHA256SUMS` (and its Sigstore signature when IT ships `cosign.exe`),
+3. verifies the bundle seal of IT and the image (`SHA256SUMS` and its Sigstore signature),
 4. registers the distribution, by default as `DevBox-<version>` under `%LOCALAPPDATA%\DevBox`,
-5. merges a few keys into `%UserProfile%\.wslconfig` (backup written first; warnings for every
-   changed value, since this file is shared by all your WSL distributions),
+5. leaves `%UserProfile%\.wslconfig` untouched, unless IT opted in (`wslconfig.manage`): it then
+   merges a few keys into it (backup written first; warnings for every changed value, since this
+   file is shared by all your WSL distributions),
 6. creates your Linux user (your Windows user name, lowercased, for example `john-doe`), applies
    the configuration and stores the API key,
 7. runs a self-test and writes `Install-DevBox-<timestamp>.log` next to the script.

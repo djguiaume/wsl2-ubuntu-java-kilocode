@@ -14,7 +14,7 @@
     "noProxy": "localhost,127.0.0.1,::1"
   },
   "wslconfig": {
-    "manage": true,
+    "manage": false,
     "networkingMode": "mirrored",
     "dnsTunneling": true,
     "autoProxy": true,
@@ -26,13 +26,21 @@
     "promptForApiKey": true
   },
   "verification": {
-    "requireSignature": false,
-    "certificateIdentityRegexp": "^https://github\\.com/djguiaume/wsl2-ubuntu-java-kilocode/\\.github/workflows/release\\.ya?ml@refs/tags/v.+$",
+    "certificateIdentityRegexp": "^https://github\\.com/djguiaume/wsl2-ubuntu-java-kilocode/\\.github/workflows/release\\.yml@refs/tags/v.+$",
     "certificateOidcIssuer": "https://token.actions.githubusercontent.com",
     "trustedRoot": "",
-    "offline": false
+    "offline": false,
+    "cosignPath": "",
+    "cosignSha256": "",
+    "cosignVersion": ""
   },
   "selftest": {
     "enabled": true
+  },
+  "driftCheck": {
+    "enabled": false,
+    "outputDir": "%LOCALAPPDATA%\\DevBox\\drift",
+    "schedule": "daily",
+    "time": "10:00"
   }
 }

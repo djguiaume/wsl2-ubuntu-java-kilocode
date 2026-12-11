@@ -55,7 +55,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "manage": { "type": "boolean", "default": true },
+        "manage": { "type": "boolean", "default": false, "description": "Opt-in: merge the keys below into %UserProfile%\\.wslconfig, which is shared by every WSL distribution of the user. false (default): the installer never touches .wslconfig." },
         "networkingMode": { "type": "string", "enum": ["mirrored", "nat", "none", "virtioproxy"], "default": "mirrored" },
         "dnsTunneling": { "type": "boolean", "default": true },
         "autoProxy": { "type": "boolean", "default": true },
@@ -75,11 +75,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "requireSignature": { "type": "boolean", "default": false },
-        "certificateIdentityRegexp": { "type": "string", "minLength": 1 },
+        "requireSignature": { "type": "boolean", "description": "Deprecated and ignored: the seal and the image signature are always verified; only Install-DevBox.ps1 -SkipSignatureCheck skips them." },
+        "certificateIdentityRegexp": { "type": "string", "minLength": 1, "description": "Expected cosign signer. Default: the release workflow of djguiaume/wsl2-ubuntu-java-kilocode on a v* tag." },
         "certificateOidcIssuer": { "type": "string", "pattern": "^https://" },
         "trustedRoot": { "type": "string" },
-        "offline": { "type": "boolean", "default": false }
+        "offline": { "type": "boolean", "default": false },
+        "cosignPath": { "type": "string", "description": "Explicit path of cosign.exe (environment variables expanded), for example a copy deployed by device management. Preferred over the bundle folder and PATH; no fallback when it does not exist." },
+        "cosignSha256": { "type": "string", "pattern": "^([0-9A-Fa-f]{64})?$", "description": "Pinned SHA-256 of cosign.exe. A different binary is refused." },
+        "cosignVersion": { "type": "string", "pattern": "^(v?[0-9]+\\.[0-9]+\\.[0-9]+[0-9A-Za-z.+-]*)?$", "description": "Pinned cosign version (output of cosign version)." }
       }
     },
     "selftest": {
@@ -87,6 +90,17 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "driftCheck": {
+      "type": "object",
+      "description": "Opt-in per-user Windows scheduled task running 'devbox check --json' in the distro and writing the result to outputDir for the device management agent.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "outputDir": { "type": "string", "minLength": 3, "pattern": "^[^\"%!^&|<>]*(%[A-Za-z0-9_()]+%[^\"%!^&|<>]*)*$", "default": "%LOCALAPPDATA%\\DevBox\\drift", "description": "Folder of devbox-check-<distro base name>.json; environment variables such as %LOCALAPPDATA% are expanded." },
+        "schedule": { "type": "string", "enum": ["daily", "logon"], "default": "daily" },
+        "time": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "default": "10:00", "description": "Local time of the daily run (HH:mm)." }
       }
     }
   }

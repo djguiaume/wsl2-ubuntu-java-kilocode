@@ -23,6 +23,31 @@ $script:DistroNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
 $script:LinuxUserPattern = '^[a-z_][a-z0-9_-]{0,31}$'
 $script:LogFile = $null
 $script:Summary = $null
+# Signer of the official releases (#54): the release workflow of this repository on a v* tag. Used
+# when devbox.json has no verification.certificateIdentityRegexp; never "any repository".
+$script:DefaultCertificateIdentityRegexp = '^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$'
+$script:DefaultCertificateOidcIssuer = 'https://token.actions.githubusercontent.com'
+# Bundle seal written by Seal-DevBoxBundle.ps1 (#54), Authenticode-signed by the organisation.
+$script:SealFileName = 'devbox-seal.psd1'
+$script:SealFormatVersion = 1
+$script:FileHashCache = @{}
+# Hyper-V firewall VM creator id of WSL (docs/host-policy.md section 3).
+$script:WslVmCreatorId = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+# WSL host policy pack (docs/host-policy.md section 2): HKLM\Software\Policies\WSL value -> recommended.
+$script:RecommendedWslPolicy = [ordered]@{
+    AllowInboxWSL = 0
+    AllowWSL1 = 0
+    AllowKernelUserSetting = 0
+    AllowKernelCommandLineUserSetting = 0
+    AllowSystemDistroUserSetting = 0
+    AllowDebugShell = 0
+    AllowNestedVirtualization = 0
+    AllowKernelDebugUserSetting = 0
+    AllowNetworkingModeUserSetting = 0
+    AllowFirewallUserSetting = 0
+    AllowDiskMount = 0
+    AllowWSLContainerPrivileged = 0
+}
 
 # ---------------------------------------------------------------------------------------------
 # Logging and summary
@@ -303,9 +328,21 @@ function Invoke-CosignExe {
 }
 
 function Find-CosignExe {
+    <#
+    .SYNOPSIS
+        Finds cosign: the path configured by IT (verification.cosignPath, for example a copy
+        deployed by device management), else the bundle folder, else PATH. A configured path that
+        does not exist returns $null: no fallback (#66).
+    #>
     [CmdletBinding()]
     [OutputType([string])]
-    param([Parameter(Mandatory = $true)][string]$BundleDir)
+    param([Parameter(Mandatory = $true)][string]$BundleDir, [string]$ConfiguredPath)
+    if ($ConfiguredPath) {
+        $p = [Environment]::ExpandEnvironmentVariables($ConfiguredPath)
+        if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $BundleDir $p }
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return (Resolve-Path -LiteralPath $p).ProviderPath }
+        return $null
+    }
     foreach ($n in @('cosign.exe', 'cosign')) {
         $local = Join-Path $BundleDir $n
         if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
@@ -396,6 +433,47 @@ function Get-DevBoxWslPolicy {
     return $result
 }
 
+function Get-DevBoxHyperVFirewallState {
+    <#
+    .SYNOPSIS
+        Reads the Hyper-V firewall settings of the WSL virtual machine (Windows 11 22H2+), without
+        elevation. Available is $false where the NetSecurity cmdlets do not exist.
+    .OUTPUTS
+        @{ Available; Enabled; DefaultOutboundAction; Error }
+    #>
+    [CmdletBinding()]
+    param()
+    $state = [pscustomobject]@{ Available = $false; Enabled = ''; DefaultOutboundAction = ''; Error = '' }
+    $vmCmd = Get-Command Get-NetFirewallHyperVVMSetting -ErrorAction SilentlyContinue
+    if (-not $vmCmd) { return $state }
+    $state.Available = $true
+    try {
+        $vm = @(& $vmCmd -PolicyStore ActiveStore -Name $script:WslVmCreatorId -ErrorAction Stop) | Select-Object -First 1
+        if ($vm) {
+            $state.Enabled = [string]$vm.Enabled
+            $state.DefaultOutboundAction = [string]$vm.DefaultOutboundAction
+        }
+        if (-not $state.DefaultOutboundAction -or $state.DefaultOutboundAction -eq 'NotConfigured') {
+            # Not set per VM: the per-profile defaults apply; default-deny only if every profile blocks.
+            $profileCmd = Get-Command Get-NetFirewallHyperVProfile -ErrorAction SilentlyContinue
+            if ($profileCmd) {
+                $profiles = @(& $profileCmd -PolicyStore ActiveStore -ErrorAction Stop | Where-Object {
+                        -not $_.PSObject.Properties['VMCreatorId'] -or [string]$_.VMCreatorId -eq $script:WslVmCreatorId
+                    })
+                if ($profiles.Count -gt 0) {
+                    $blocking = @($profiles | Where-Object { [string]$_.DefaultOutboundAction -eq 'Block' })
+                    if ($blocking.Count -eq $profiles.Count) { $state.DefaultOutboundAction = 'Block' }
+                    else { $state.DefaultOutboundAction = 'Allow' }
+                    $off = @($profiles | Where-Object { [string]$_.Enabled -eq 'False' })
+                    if ($off.Count -gt 0 -and ($state.Enabled -eq '' -or $state.Enabled -eq 'NotConfigured')) { $state.Enabled = 'False' }
+                }
+            }
+        }
+    }
+    catch { $state.Error = $_.Exception.Message }
+    return $state
+}
+
 function Get-DevBoxLxssDefaultVersion {
     <#
     .SYNOPSIS
@@ -428,6 +506,77 @@ function Get-DevBoxScriptSignature {
     $policy = 'Unknown'
     try { $policy = [string](Get-ExecutionPolicy) } catch { Write-Verbose 'Get-ExecutionPolicy failed.' }
     return [pscustomobject]@{ Status = $status; Signer = $signer; ExecutionPolicy = $policy }
+}
+
+function Get-DevBoxAuthenticodeSignature {
+    <#
+    .SYNOPSIS
+        Authenticode status of a file, its signer and whether the signer is a Trusted Publisher.
+    .DESCRIPTION
+        TrustedPublisher is $true when the signer certificate is in Cert:\LocalMachine\TrustedPublisher
+        or Cert:\CurrentUser\TrustedPublisher (the store IT deploys its code signing certificate to,
+        as for an AllSigned execution policy). Status is 'Unknown' where Authenticode is not
+        available (PowerShell on Linux).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $r = [pscustomobject]@{ Status = 'Unknown'; Signer = ''; Thumbprint = ''; TrustedPublisher = $false }
+    if (-not (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) { return $r }
+    try {
+        $sig = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
+        $r.Status = [string]$sig.Status
+        if ($sig.SignerCertificate) {
+            $r.Signer = [string]$sig.SignerCertificate.Subject
+            $r.Thumbprint = [string]$sig.SignerCertificate.Thumbprint
+            foreach ($store in @('Cert:\LocalMachine\TrustedPublisher', 'Cert:\CurrentUser\TrustedPublisher')) {
+                try {
+                    if (Test-Path -LiteralPath ($store + '\' + $r.Thumbprint)) { $r.TrustedPublisher = $true; break }
+                }
+                catch { Write-Verbose $_.Exception.Message }
+            }
+        }
+    }
+    catch { Write-Verbose $_.Exception.Message }
+    return $r
+}
+
+function Set-DevBoxAuthenticodeSignature {
+    <#
+    .SYNOPSIS
+        Signs a file with Set-AuthenticodeSignature (SHA-256, optional RFC 3161 timestamp).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)]$Certificate,
+        [string]$TimestampServer
+    )
+    if (-not (Get-Command Set-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
+        throw 'Set-AuthenticodeSignature is not available: sign on Windows, or use -NoSign and signtool.'
+    }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Authenticode sign')) { return 'WhatIf' }
+    $p = @{ FilePath = $Path; Certificate = $Certificate; HashAlgorithm = 'SHA256'; IncludeChain = 'NotRoot'; ErrorAction = 'Stop' }
+    if ($TimestampServer) { $p['TimestampServer'] = $TimestampServer }
+    $sig = Set-AuthenticodeSignature @p
+    return [string]$sig.Status
+}
+
+function Get-DevBoxFileSha256 {
+    <#
+    .SYNOPSIS
+        Lower-case SHA-256 of a file, cached by path, size and modification time (the image is
+        hashed once even though SHA256SUMS and the seal both list it).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    $key = $item.FullName + '|' + $item.Length + '|' + $item.LastWriteTimeUtc.Ticks
+    if ($script:FileHashCache.ContainsKey($key)) { return $script:FileHashCache[$key] }
+    $h = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $script:FileHashCache[$key] = $h
+    return $h
 }
 
 function Get-DevBoxHomeDirectory {
@@ -1037,11 +1186,12 @@ function ConvertFrom-Sha256Sum {
 function Test-BundleHash {
     <#
     .SYNOPSIS
-        Checks files of the bundle against SHA256SUMS.
+        Checks files of the bundle against SHA256SUMS (the release checksums).
     .DESCRIPTION
         The .wsl image must be listed and match (fatal). Other listed files are checked too, except
-        config/ (filled in by IT) and the PowerShell files, which IT may re-sign with Authenticode
-        (a mismatch there is only a warning).
+        config/ (filled in by IT, covered by the seal instead). A PowerShell file whose hash differs
+        is accepted only when it carries a valid Authenticode signature (IT re-signed it); otherwise
+        the mismatch is fatal (#54).
     .OUTPUTS
         Objects @{ File; Status; Detail }.
     #>
@@ -1071,18 +1221,358 @@ function Test-BundleHash {
             else { $results.Add([pscustomobject]@{ File = $name; Status = 'Warn'; Detail = 'listed but not present' }) }
             continue
         }
-        $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $actual = Get-DevBoxFileSha256 -Path $path
         if ($actual -eq $sums[$name]) {
             $results.Add([pscustomobject]@{ File = $name; Status = 'Ok'; Detail = 'SHA-256 matches' })
         }
         elseif ($isScript) {
-            $results.Add([pscustomobject]@{ File = $name; Status = 'Warn'; Detail = 'SHA-256 differs (expected if IT re-signed the script)' })
+            $sig = Get-DevBoxAuthenticodeSignature -Path $path
+            if ($sig.Status -eq 'Valid') {
+                $results.Add([pscustomobject]@{ File = $name; Status = 'Ok'; Detail = ('SHA-256 differs from the release, valid Authenticode signature by ' + $sig.Signer + ' (re-signed by IT)') })
+            }
+            else {
+                $results.Add([pscustomobject]@{ File = $name; Status = 'Error'; Detail = ('SHA-256 mismatch and no valid Authenticode signature (status ' + $sig.Status + '): the script was modified after the release. Get a fresh copy of the bundle, or have IT sign it.') })
+            }
         }
         else {
             $results.Add([pscustomobject]@{ File = $name; Status = 'Error'; Detail = ('SHA-256 mismatch: expected ' + $sums[$name] + ', got ' + $actual) })
         }
     }
     return $results.ToArray()
+}
+
+# ---------------------------------------------------------------------------------------------
+# Bundle seal (#54): a manifest of every file of the bundle, Authenticode-signed by the organisation
+# ---------------------------------------------------------------------------------------------
+function Test-DevBoxSealExcluded {
+    <#
+    .SYNOPSIS
+        Files never listed in the seal: the seal itself, the installer logs written beside the
+        script, and the Explorer metadata files desktop.ini and Thumbs.db.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory = $true)][string]$RelativePath)
+    if ($RelativePath -ieq $script:SealFileName) { return $true }
+    if ($RelativePath -notmatch '/' -and $RelativePath -like 'Install-DevBox-*.log') { return $true }
+    $leaf = ($RelativePath -split '/')[-1]
+    return ($leaf -ieq 'desktop.ini' -or $leaf -ieq 'Thumbs.db')
+}
+
+function Get-DevBoxFullPath {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (Test-Path -LiteralPath $Path) { return (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\', '/') }
+    return [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+}
+
+function Get-DevBoxBundleFile {
+    <#
+    .SYNOPSIS
+        Every file covered by the seal, as a case-insensitive dictionary
+        "relative/path" (forward slashes) -> full path. Hidden files are included.
+    .PARAMETER ConfigDir
+        Config folder actually used, when it is not <bundle>\config: its files stand for config/.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [string]$ConfigDir
+    )
+    $root = Get-DevBoxFullPath -Path $BundleDir
+    $files = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $override = $null
+    if ($ConfigDir) {
+        $c = Get-DevBoxFullPath -Path $ConfigDir
+        if ($c -ine (Join-Path $root 'config')) { $override = $c }
+    }
+    foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
+        if ($override -and $rel -like 'config/*') { continue }
+        if (Test-DevBoxSealExcluded -RelativePath $rel) { continue }
+        $files[$rel] = $f.FullName
+    }
+    if ($override -and (Test-Path -LiteralPath $override -PathType Container)) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $override -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+            $rel = 'config/' + $f.FullName.Substring($override.Length + 1).Replace('\', '/')
+            if (Test-DevBoxSealExcluded -RelativePath $rel) { continue }
+            $files[$rel] = $f.FullName
+        }
+    }
+    return , $files
+}
+
+function Get-DevBoxQuoteCharacter {
+    # ASCII and typographic single quotes: PowerShell treats all of them as string delimiters.
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return ("'" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B)
+}
+
+function ConvertTo-DevBoxSealContent {
+    <#
+    .SYNOPSIS
+        Text of devbox-seal.psd1: a PowerShell data file (so that Set-AuthenticodeSignature can sign
+        it) listing "<sha256>  <relative path>" for every file of the bundle.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Hashes,
+        [Parameter(Mandatory = $true)][string]$Created
+    )
+    $quotes = Get-DevBoxQuoteCharacter
+    [string[]]$names = @($Hashes.Keys | ForEach-Object { [string]$_ })
+    [Array]::Sort($names, [System.StringComparer]::Ordinal)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('# DevBox bundle seal (docs/signing.md). Written by Seal-DevBoxBundle.ps1, verified by')
+    $lines.Add('# Install-DevBox.ps1 before it reads config/. A changed, missing or added file, or any edit')
+    $lines.Add('# of this file, makes the installation fail. Sign this file with Authenticode.')
+    $lines.Add('@{')
+    $lines.Add('    FormatVersion = ' + $script:SealFormatVersion)
+    $lines.Add("    Created = '" + $Created.Replace("'", "''") + "'")
+    $lines.Add('    Files = @(')
+    foreach ($n in $names) {
+        $escaped = New-Object System.Text.StringBuilder
+        foreach ($ch in $n.ToCharArray()) {
+            [void]$escaped.Append($ch)
+            if ($quotes.IndexOf($ch) -ge 0) { [void]$escaped.Append($ch) }
+        }
+        $lines.Add("        '" + ([string]$Hashes[$n]).ToLowerInvariant() + '  ' + $escaped.ToString() + "'")
+    }
+    $lines.Add('    )')
+    $lines.Add('}')
+    return (($lines.ToArray() -join "`r`n") + "`r`n")
+}
+
+function ConvertFrom-DevBoxSealContent {
+    <#
+    .SYNOPSIS
+        Parses devbox-seal.psd1 without executing it. Returns @{ FormatVersion; Created; Files }
+        where Files is a case-insensitive dictionary relative path -> sha256. Throws when invalid.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $body = $Text
+    $cut = $body.IndexOf('# SIG # Begin signature block')
+    if ($cut -ge 0) { $body = $body.Substring(0, $cut) }
+    $quotes = Get-DevBoxQuoteCharacter
+    $version = $null
+    $created = ''
+    $files = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in ($body -split "`r?`n")) {
+        $m = [regex]::Match($line, '^\s*FormatVersion\s*=\s*(\d+)\s*$')
+        if ($m.Success) { $version = [int]$m.Groups[1].Value; continue }
+        $m = [regex]::Match($line, "^\s*Created\s*=\s*'(.*)'\s*$")
+        if ($m.Success) { $created = $m.Groups[1].Value.Replace("''", "'"); continue }
+        $m = [regex]::Match($line, "^\s*'([0-9a-fA-F]{64})  (.+)'\s*,?\s*$")
+        if (-not $m.Success) { continue }
+        $raw = $m.Groups[2].Value
+        $name = New-Object System.Text.StringBuilder
+        for ($i = 0; $i -lt $raw.Length; $i++) {
+            [void]$name.Append($raw[$i])
+            if ($quotes.IndexOf($raw[$i]) -ge 0 -and ($i + 1) -lt $raw.Length -and $raw[$i + 1] -eq $raw[$i]) { $i++ }
+        }
+        $files[$name.ToString()] = $m.Groups[1].Value.ToLowerInvariant()
+    }
+    if ($version -ne $script:SealFormatVersion) { throw ('unsupported or missing FormatVersion (expected ' + $script:SealFormatVersion + ')') }
+    if ($files.Count -eq 0) { throw 'no file listed' }
+    return [pscustomobject]@{ FormatVersion = $version; Created = $created; Files = $files }
+}
+
+function New-DevBoxSealManifest {
+    <#
+    .SYNOPSIS
+        Writes <bundle>\devbox-seal.psd1 with the SHA-256 of every file of the bundle (image,
+        scripts, schemas, SHA256SUMS, signatures, cosign.exe, every file under config/ and ide/).
+        Sign it afterwards (Seal-DevBoxBundle.ps1 does both).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [string]$Created = ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
+    )
+    $root = Get-DevBoxFullPath -Path $BundleDir
+    if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $root 'config') 'devbox.json') -PathType Leaf)) {
+        throw "config\devbox.json not found in $root : fill in config/ before sealing the bundle."
+    }
+    $files = Get-DevBoxBundleFile -BundleDir $root
+    $hashes = @{}
+    foreach ($k in @($files.Keys)) { $hashes[$k] = Get-DevBoxFileSha256 -Path $files[$k] }
+    $content = ConvertTo-DevBoxSealContent -Hashes $hashes -Created $Created
+    $path = Join-Path $root $script:SealFileName
+    if (-not $PSCmdlet.ShouldProcess($path, ('Write the seal manifest (' + $hashes.Count + ' files)'))) { return $null }
+    [System.IO.File]::WriteAllText($path, $content, (New-Object System.Text.UTF8Encoding($true)))
+    return $path
+}
+
+function Test-DevBoxSeal {
+    <#
+    .SYNOPSIS
+        Verifies devbox-seal.psd1 before any configuration is read (#54).
+    .DESCRIPTION
+        Fails closed: the seal must exist, carry a valid Authenticode signature from a Trusted
+        Publisher, and list exactly the files present (same SHA-256, nothing missing, nothing added).
+        With -SkipSignatureCheck a missing or unsigned seal is only a warning; files that differ
+        from a present seal are still fatal.
+    .PARAMETER WslFile
+        Image actually installed (-WslFile): it stands for the seal entry with the same file name.
+    .PARAMETER AllowMissingImage
+        Modes that do not install (-ConfigOnly, -Migrate, -Uninstall) accept a bundle without the
+        .wsl image.
+    .OUTPUTS
+        Objects @{ Name; Status; Detail }.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [string]$ConfigDir,
+        [string]$WslFile,
+        [switch]$AllowMissingImage,
+        [switch]$SkipSignatureCheck
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    $root = Get-DevBoxFullPath -Path $BundleDir
+    $sealPath = Join-Path $root $script:SealFileName
+    if (-not (Test-Path -LiteralPath $sealPath -PathType Leaf)) {
+        if ($SkipSignatureCheck) {
+            $results.Add([pscustomobject]@{ Name = 'Seal'; Status = 'Warn'; Detail = ($script:SealFileName + ' not found: config/, ide/ and the scripts are NOT verified (-SkipSignatureCheck)') })
+        }
+        else {
+            $results.Add([pscustomobject]@{ Name = 'Seal'; Status = 'Error'; Detail = ($script:SealFileName + ' not found: the bundle was not sealed by IT (Seal-DevBoxBundle.ps1), so config/ and ide/ cannot be trusted') })
+        }
+        return $results.ToArray()
+    }
+    $sig = Get-DevBoxAuthenticodeSignature -Path $sealPath
+    if ($sig.Status -eq 'Valid' -and $sig.TrustedPublisher) {
+        $results.Add([pscustomobject]@{ Name = 'Seal'; Status = 'Ok'; Detail = ('signed by ' + $sig.Signer + ' (' + $sig.Thumbprint + ')') })
+    }
+    else {
+        if ($sig.Status -eq 'Valid') {
+            $detail = 'signed by ' + $sig.Signer + ' (' + $sig.Thumbprint + '), but this certificate is not in Trusted Publishers (LocalMachine or CurrentUser)'
+        }
+        elseif ($sig.Status -eq 'HashMismatch') { $detail = 'the seal was modified after it was signed' }
+        elseif ($sig.Status -eq 'NotSigned') { $detail = 'the seal is not signed (Seal-DevBoxBundle.ps1 signs it with the organisation certificate)' }
+        else { $detail = 'Authenticode signature status ' + $sig.Status }
+        if ($SkipSignatureCheck) { $results.Add([pscustomobject]@{ Name = 'Seal'; Status = 'Warn'; Detail = ($detail + '; ignored (-SkipSignatureCheck)') }) }
+        else { $results.Add([pscustomobject]@{ Name = 'Seal'; Status = 'Error'; Detail = $detail }) }
+    }
+    try { $seal = ConvertFrom-DevBoxSealContent -Text ([System.IO.File]::ReadAllText($sealPath)) }
+    catch {
+        $results.Add([pscustomobject]@{ Name = 'Seal'; Status = 'Error'; Detail = ($script:SealFileName + ' is not a valid seal: ' + $_.Exception.Message) })
+        return $results.ToArray()
+    }
+    $override = $null
+    if ($ConfigDir) {
+        $c = Get-DevBoxFullPath -Path $ConfigDir
+        if ($c -ine (Join-Path $root 'config')) { $override = $c }
+    }
+    $wslLeaf = $null
+    if ($WslFile) { $wslLeaf = [System.IO.Path]::GetFileName($WslFile) }
+    $problems = New-Object System.Collections.Generic.List[string]
+    $checked = 0
+    foreach ($rel in @($seal.Files.Keys)) {
+        if ($rel -match '(^|/)\.\.?(/|$)' -or $rel -match '^/' -or $rel -match '^[A-Za-z]:' -or $rel.Contains('\')) {
+            $problems.Add($rel + ': invalid path in the seal')
+            continue
+        }
+        if ($wslLeaf -and $rel -ieq $wslLeaf) { $actual = $WslFile }
+        elseif ($override -and $rel -like 'config/*') { $actual = Join-Path $override $rel.Substring(7) }
+        else { $actual = Join-Path $root $rel }
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf)) {
+            if ($AllowMissingImage -and $rel -like '*.wsl' -and $rel -notmatch '/') { continue }
+            $problems.Add($rel + ': listed in the seal but missing')
+            continue
+        }
+        try { $actualHash = Get-DevBoxFileSha256 -Path $actual }
+        catch {
+            $problems.Add($rel + ': cannot be read (' + $_.Exception.Message + ')')
+            continue
+        }
+        if ($actualHash -ne $seal.Files[$rel]) { $problems.Add($rel + ': modified after sealing (SHA-256 differs)') }
+        else { $checked++ }
+    }
+    $present = Get-DevBoxBundleFile -BundleDir $root -ConfigDir $ConfigDir
+    foreach ($rel in @($present.Keys | Sort-Object)) {
+        if (-not $seal.Files.ContainsKey($rel)) { $problems.Add($rel + ': not covered by the seal (added after sealing)') }
+    }
+    if ($problems.Count -eq 0) {
+        $results.Add([pscustomobject]@{ Name = 'Seal files'; Status = 'Ok'; Detail = ([string]$checked + ' file(s) match the seal (image, scripts, schemas, config/, ide/)') })
+    }
+    else {
+        $max = 20
+        foreach ($p in @($problems | Select-Object -First $max)) { $results.Add([pscustomobject]@{ Name = 'Seal files'; Status = 'Error'; Detail = $p }) }
+        if ($problems.Count -gt $max) {
+            $results.Add([pscustomobject]@{ Name = 'Seal files'; Status = 'Error'; Detail = ('and ' + ($problems.Count - $max) + ' more difference(s)') })
+        }
+    }
+    return $results.ToArray()
+}
+
+function Invoke-DevBoxSeal {
+    <#
+    .SYNOPSIS
+        Body of Seal-DevBoxBundle.ps1: optionally signs the PowerShell files, writes
+        devbox-seal.psd1 and signs it. Returns the exit code (0 success, 1 failure).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BundleDir,
+        [AllowNull()]$Certificate,
+        [string]$TimestampServer,
+        [switch]$SignScripts,
+        [switch]$NoSign
+    )
+    $script:Summary = New-Object System.Collections.Generic.List[object]
+    $root = Get-DevBoxFullPath -Path $BundleDir
+    if (-not $NoSign -and $null -eq $Certificate) {
+        Add-DevBoxResult -Name 'Seal' -Status Error -Detail 'a code signing certificate is required (-CertificateThumbprint), or -NoSign to sign devbox-seal.psd1 with another tool'
+        return 1
+    }
+    if ($SignScripts) {
+        if ($NoSign) {
+            Add-DevBoxResult -Name 'Seal' -Status Error -Detail '-SignScripts needs a certificate; it cannot be combined with -NoSign'
+            return 1
+        }
+        $scripts = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { @('.ps1', '.psm1', '.psd1') -contains $_.Extension.ToLowerInvariant() -and $_.Name -ine $script:SealFileName })
+        foreach ($f in $scripts) {
+            $status = Set-DevBoxAuthenticodeSignature -Path $f.FullName -Certificate $Certificate -TimestampServer $TimestampServer
+            if ($status -ne 'Valid' -and $status -ne 'WhatIf') {
+                Add-DevBoxResult -Name ('Sign ' + $f.Name) -Status Error -Detail ('Set-AuthenticodeSignature returned ' + $status)
+                return 1
+            }
+            Add-DevBoxResult -Name ('Sign ' + $f.Name) -Status Ok -Detail $status
+        }
+    }
+    try { $path = New-DevBoxSealManifest -BundleDir $root }
+    catch {
+        Add-DevBoxResult -Name 'Seal' -Status Error -Detail $_.Exception.Message
+        return 1
+    }
+    if (-not $path) { return 0 }
+    $count = (ConvertFrom-DevBoxSealContent -Text ([System.IO.File]::ReadAllText($path))).Files.Count
+    Add-DevBoxResult -Name 'Seal' -Status Ok -Detail ('wrote ' + $path + ' (' + $count + ' files)')
+    if ($NoSign) {
+        Add-DevBoxResult -Name 'Seal signature' -Status Warn -Detail ('not signed: sign ' + $script:SealFileName + ' now (for example signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /sha1 <thumbprint> ' + $script:SealFileName + '); the installer refuses an unsigned seal')
+        return 0
+    }
+    $status = Set-DevBoxAuthenticodeSignature -Path $path -Certificate $Certificate -TimestampServer $TimestampServer
+    if ($status -ne 'Valid') {
+        Add-DevBoxResult -Name 'Seal signature' -Status Error -Detail ('Set-AuthenticodeSignature returned ' + $status)
+        return 1
+    }
+    $sig = Get-DevBoxAuthenticodeSignature -Path $path
+    Add-DevBoxResult -Name 'Seal signature' -Status Ok -Detail ('signed by ' + $sig.Signer + ' (' + $sig.Thumbprint + ')')
+    if (-not $sig.TrustedPublisher) {
+        Add-DevBoxResult -Name 'Trusted Publishers' -Status Warn -Detail 'this certificate is not in Trusted Publishers on this computer; deploy it to Cert:\LocalMachine\TrustedPublisher on every developer computer, or the installer refuses the seal'
+    }
+    Write-DevBoxLog -Message 'Do not change any file of the bundle after sealing; to change config/, edit it and seal again.' -Level Info
+    return 0
 }
 
 function Find-SigstoreBundle {
@@ -1097,10 +1587,62 @@ function Find-SigstoreBundle {
     return $null
 }
 
+function ConvertFrom-CosignVersionOutput {
+    <#
+    .SYNOPSIS
+        Reads the version from "cosign version" (GitVersion: v2.4.1) or its JSON form.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Text)
+    $m = [regex]::Match((@($Text) -join "`n"), '(?i)"?gitVersion"?\s*[:=]\s*"?v?([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+function Test-DevBoxCosignPin {
+    <#
+    .SYNOPSIS
+        Checks cosign against verification.cosignSha256 and verification.cosignVersion (#66).
+    .DESCRIPTION
+        With a pin, a different SHA-256 or version is an error (the binary is not run when its hash
+        does not match). Without a pin, the path, SHA-256 and version found are logged as a warning.
+    .OUTPUTS
+        @{ Status = Ok|Warn|Error; Detail }
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path, [AllowNull()]$Verification)
+    $pinHash = ([string](Get-JsonProperty -Object $Verification -Name 'cosignSha256' -Default '')).Trim().ToLowerInvariant()
+    $pinVersion = ([string](Get-JsonProperty -Object $Verification -Name 'cosignVersion' -Default '')).Trim()
+    if ($pinVersion.StartsWith('v')) { $pinVersion = $pinVersion.Substring(1) }
+    try { $hash = Get-DevBoxFileSha256 -Path $Path }
+    catch { return [pscustomobject]@{ Status = 'Error'; Detail = ('cannot read ' + $Path + ': ' + $_.Exception.Message) } }
+    if ($pinHash -and $hash -ne $pinHash) {
+        return [pscustomobject]@{ Status = 'Error'; Detail = ('refusing ' + $Path + ': SHA-256 ' + $hash + ' does not match the pinned verification.cosignSha256 ' + $pinHash) }
+    }
+    $r = Invoke-CosignExe -Path $Path -ArgumentList @('version')
+    $version = ConvertFrom-CosignVersionOutput -Text $r.Output
+    $shown = $version
+    if (-not $shown) { $shown = 'unknown' }
+    if ($pinVersion -and $version -ne $pinVersion) {
+        return [pscustomobject]@{ Status = 'Error'; Detail = ('refusing ' + $Path + ': version ' + $shown + ' is not the pinned verification.cosignVersion ' + $pinVersion) }
+    }
+    $found = $Path + ', version ' + $shown + ', SHA-256 ' + $hash
+    if (-not $pinHash) {
+        return [pscustomobject]@{ Status = 'Warn'; Detail = ($found + '; not pinned: set verification.cosignSha256 (and cosignVersion) in devbox.json') }
+    }
+    return [pscustomobject]@{ Status = 'Ok'; Detail = ($found + ' (pinned)') }
+}
+
 function Test-BundleSignature {
     <#
     .SYNOPSIS
-        Verifies the cosign keyless bundle of the .wsl image when cosign is available.
+        Verifies the cosign keyless bundle of the .wsl image. Mandatory (#54): a missing
+        .sigstore.json, a missing cosign or a failed verification is an error unless
+        -SkipSignatureCheck is given.
+    .DESCRIPTION
+        The expected signer is verification.certificateIdentityRegexp, else the release workflow of
+        this repository on a v* tag (never "any repository").
     .OUTPUTS
         @{ Status = Ok|Warn|Error; Detail }
     #>
@@ -1109,20 +1651,32 @@ function Test-BundleSignature {
         [Parameter(Mandatory = $true)][string]$BundleDir,
         [Parameter(Mandatory = $true)][string]$WslFile,
         [AllowNull()]$Verification,
-        [switch]$RequireSignature
+        [switch]$SkipSignatureCheck
     )
-    $failStatus = 'Warn'
-    if ($RequireSignature) { $failStatus = 'Error' }
+    if ($SkipSignatureCheck) {
+        return [pscustomobject]@{ Status = 'Warn'; Detail = 'image signature NOT verified: skipped with -SkipSignatureCheck (SHA-256 only)' }
+    }
     $sigBundle = Find-SigstoreBundle -BundleDir $BundleDir -WslFile $WslFile
     if (-not $sigBundle) {
-        return [pscustomobject]@{ Status = $failStatus; Detail = 'no .sigstore.json bundle found for the image: signature not verified' }
+        return [pscustomobject]@{ Status = 'Error'; Detail = 'no .sigstore.json bundle found for the image: signature cannot be verified' }
     }
-    $cosign = Find-CosignExe -BundleDir $BundleDir
+    $configuredCosign = [string](Get-JsonProperty -Object $Verification -Name 'cosignPath' -Default '')
+    $cosign = Find-CosignExe -BundleDir $BundleDir -ConfiguredPath $configuredCosign
     if (-not $cosign) {
-        return [pscustomobject]@{ Status = $failStatus; Detail = 'cosign.exe not found in the bundle folder or PATH: signature not verified (SHA-256 only)' }
+        if ($configuredCosign) {
+            return [pscustomobject]@{ Status = 'Error'; Detail = ('cosign not found at verification.cosignPath ' + $configuredCosign + ' (no fallback to the bundle folder or PATH): signature cannot be verified') }
+        }
+        return [pscustomobject]@{ Status = 'Error'; Detail = 'cosign.exe not found in the bundle folder or PATH: signature cannot be verified. Ask IT to ship cosign.exe.' }
     }
-    $identity = Get-JsonProperty -Object $Verification -Name 'certificateIdentityRegexp' -Default '^https://github\.com/.+/\.github/workflows/release\.ya?ml@refs/tags/v.+$'
-    $issuer = Get-JsonProperty -Object $Verification -Name 'certificateOidcIssuer' -Default 'https://token.actions.githubusercontent.com'
+    $pin = Test-DevBoxCosignPin -Path $cosign -Verification $Verification
+    Add-DevBoxResult -Name 'cosign' -Status $pin.Status -Detail $pin.Detail
+    if ($pin.Status -eq 'Error') {
+        return [pscustomobject]@{ Status = 'Error'; Detail = 'not verified: cosign does not match its pin (see above)' }
+    }
+    $identity = [string](Get-JsonProperty -Object $Verification -Name 'certificateIdentityRegexp' -Default '')
+    if (-not $identity) { $identity = $script:DefaultCertificateIdentityRegexp }
+    $issuer = [string](Get-JsonProperty -Object $Verification -Name 'certificateOidcIssuer' -Default '')
+    if (-not $issuer) { $issuer = $script:DefaultCertificateOidcIssuer }
     $cosignArgs = @('verify-blob', '--bundle', $sigBundle, '--certificate-identity-regexp', $identity, '--certificate-oidc-issuer', $issuer)
     $trustedRoot = Get-JsonProperty -Object $Verification -Name 'trustedRoot' -Default ''
     if ($trustedRoot) {
@@ -1134,7 +1688,7 @@ function Test-BundleSignature {
     $cosignArgs += $WslFile
     $r = Invoke-CosignExe -Path $cosign -ArgumentList $cosignArgs
     if ($r.ExitCode -eq 0) {
-        return [pscustomobject]@{ Status = 'Ok'; Detail = ('cosign verified ' + [System.IO.Path]::GetFileName($sigBundle)) }
+        return [pscustomobject]@{ Status = 'Ok'; Detail = ('cosign verified ' + [System.IO.Path]::GetFileName($sigBundle) + ' (signer ' + $identity + ')') }
     }
     return [pscustomobject]@{ Status = 'Error'; Detail = ('cosign verification FAILED: ' + (($r.Output | Select-Object -Last 3) -join ' ')) }
 }
@@ -1182,7 +1736,7 @@ function Test-DevBoxPrerequisite {
         return $false
     }
     if ($policy.ContainsKey('AllowInboxWSL') -and [int]$policy['AllowInboxWSL'] -eq 0) {
-        Add-DevBoxResult -Name 'WSL policy' -Status Warn -Detail 'inbox WSL is disabled by policy; the WSL package (Store or MSI) is required'
+        Add-DevBoxResult -Name 'WSL policy' -Status Ok -Detail 'inbox WSL is disabled by policy (recommended); the WSL package (Store or MSI) is required'
     }
     if (-not (Test-DevBoxWslExePresent)) {
         Add-DevBoxResult -Name 'WSL' -Status Error -Detail "wsl.exe not found. $it install WSL $($script:MinWslVersion) or later (Microsoft Store package or the MSI from github.com/microsoft/WSL/releases) and enable the Virtual Machine Platform feature."
@@ -1241,6 +1795,62 @@ function Test-DevBoxPrerequisite {
         }
     }
     return $ok
+}
+
+function Test-DevBoxHostHardening {
+    <#
+    .SYNOPSIS
+        Checks the Windows host controls that restricted environments need (#55): the WSL host
+        policy pack (HKLM\Software\Policies\WSL) and a default-deny Hyper-V firewall for WSL.
+        Never blocks: missing controls are reported as warnings for the IT team.
+    .OUTPUTS
+        Number of warnings recorded.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param()
+    $warnings = 0
+    $ref = 'see docs/host-policy.md'
+    $policy = Get-DevBoxWslPolicy
+    $off = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $script:RecommendedWslPolicy.Keys) {
+        if (-not $policy.ContainsKey($k)) { $off.Add($k + ' not set') }
+        elseif ([string]$policy[$k] -ne [string]$script:RecommendedWslPolicy[$k]) { $off.Add($k + '=' + $policy[$k]) }
+    }
+    if ($policy.Count -eq 0) {
+        Add-DevBoxResult -Name 'Host policy' -Status Warn -Detail ("the WSL host policy pack is not applied (no value under HKLM\Software\Policies\WSL). Restricted environments need it; $ref")
+        $warnings++
+    }
+    elseif ($off.Count -gt 0) {
+        Add-DevBoxResult -Name 'Host policy' -Status Warn -Detail ('WSL host policy pack incomplete: ' + ($off -join ', ') + " (recommended: 0); $ref")
+        $warnings++
+    }
+    else {
+        Add-DevBoxResult -Name 'Host policy' -Status Ok -Detail 'WSL host policy pack applied'
+    }
+    $fw = Get-DevBoxHyperVFirewallState
+    if (-not $fw.Available) {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ("not available on this Windows version (needs Windows 11 22H2+): network egress of the WSL VM is not filtered by the host; $ref")
+        $warnings++
+    }
+    elseif ($fw.Error) {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ('could not be read (' + $fw.Error + "): default-deny egress for WSL not confirmed; $ref")
+        $warnings++
+    }
+    elseif ($fw.Enabled -eq 'False') {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ("disabled for WSL: network egress of the WSL VM is not filtered; $ref")
+        $warnings++
+    }
+    elseif ($fw.DefaultOutboundAction -ne 'Block') {
+        $action = $fw.DefaultOutboundAction
+        if (-not $action) { $action = 'not configured' }
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Warn -Detail ('default outbound action for WSL is ' + $action + ", not Block: egress is not default-deny; $ref")
+        $warnings++
+    }
+    else {
+        Add-DevBoxResult -Name 'Hyper-V firewall' -Status Ok -Detail 'default-deny outbound for the WSL VM'
+    }
+    return $warnings
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1425,14 +2035,14 @@ function Resolve-DevBoxSetting {
         InstallRoot = $dir
         Location = (Join-Path $dir $name)
         UserName = $user
-        WslConfigManaged = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'wslconfig') -Name 'manage' -Default $true)
+        WslConfigManaged = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'wslconfig') -Name 'manage' -Default $false)
         WslConfig = (Get-DevBoxWslConfigSetting -WslConfig (Get-JsonProperty -Object $Config -Name 'wslconfig'))
         SecretName = [string](Get-JsonProperty -Object $llm -Name 'apiKeySecretName' -Default 'llm-api-key')
         ApiKeyEnvVar = [string](Get-JsonProperty -Object $llm -Name 'apiKeyEnvVar' -Default 'DEVBOX_LLM_API_KEY')
         PromptForApiKey = [bool](Get-JsonProperty -Object $llm -Name 'promptForApiKey' -Default $true)
         Verification = (Get-JsonProperty -Object $Config -Name 'verification')
-        RequireSignature = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'verification') -Name 'requireSignature' -Default $false)
         SelfTest = [bool](Get-JsonProperty -Object (Get-JsonProperty -Object $Config -Name 'selftest') -Name 'enabled' -Default $true)
+        DriftCheck = (Get-DevBoxDriftCheckSetting -DriftCheck (Get-JsonProperty -Object $Config -Name 'driftCheck'))
     }
 }
 
@@ -1812,6 +2422,151 @@ function Uninstall-DevBoxDistro {
 }
 
 # ---------------------------------------------------------------------------------------------
+# Scheduled drift check (#61)
+# ---------------------------------------------------------------------------------------------
+function Get-DevBoxDriftCheckSetting {
+    <#
+    .SYNOPSIS
+        Reads the "driftCheck" object of devbox.json (opt-in, disabled by default).
+    #>
+    [CmdletBinding()]
+    param([AllowNull()]$DriftCheck)
+    $dir = [string](Get-JsonProperty -Object $DriftCheck -Name 'outputDir' -Default '%LOCALAPPDATA%\DevBox\drift')
+    return [pscustomobject]@{
+        Enabled = [bool](Get-JsonProperty -Object $DriftCheck -Name 'enabled' -Default $false)
+        OutputDir = [Environment]::ExpandEnvironmentVariables($dir)
+        Schedule = [string](Get-JsonProperty -Object $DriftCheck -Name 'schedule' -Default 'daily')
+        Time = [string](Get-JsonProperty -Object $DriftCheck -Name 'time' -Default '10:00')
+    }
+}
+
+function Get-DevBoxDriftTaskName {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][string]$BaseName)
+    return ('DevBox-DriftCheck-' + $BaseName)
+}
+
+function Get-DevBoxCurrentUserId {
+    <#
+    .SYNOPSIS
+        DOMAIN\user of the current Windows user (principal of the per-user scheduled task).
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    try { return [System.Security.Principal.WindowsIdentity]::GetCurrent().Name }
+    catch { return ([Environment]::UserDomainName + '\' + [Environment]::UserName) }
+}
+
+function Get-DevBoxDriftTaskCommand {
+    <#
+    .SYNOPSIS
+        Program and arguments of the drift check task: cmd.exe redirects the output of
+        "wsl.exe -d <distro> -u <user> -- devbox check --json" byte for byte to the output file.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$UserName,
+        [Parameter(Mandatory = $true)][string]$OutputFile,
+        [Parameter(Mandatory = $true)][string]$ErrorFile
+    )
+    if (-not (Test-DevBoxDistroName -Name $Name)) { throw "Invalid distribution name '$Name'." }
+    if ($UserName -notmatch $script:LinuxUserPattern) { throw "Invalid user name '$UserName'." }
+    foreach ($f in @($OutputFile, $ErrorFile)) {
+        if ($f -match '["%!^&|<>\r\n]') { throw "The drift check output path '$f' contains a character that cmd.exe would interpret." }
+    }
+    $line = 'wsl.exe -d ' + $Name + ' -u ' + $UserName + ' -- devbox check --json > "' + $OutputFile + '" 2> "' + $ErrorFile + '"'
+    return [pscustomobject]@{ Execute = 'cmd.exe'; Argument = ('/d /s /c "' + $line + '"') }
+}
+
+function Register-DevBoxDriftCheckTask {
+    <#
+    .SYNOPSIS
+        Registers (or replaces) the per-user scheduled task that runs "devbox check --json" in the
+        distro and writes the result to <outputDir>\devbox-check-<base name>.json, where the
+        device management agent collects it. Runs as the logged-on user, no elevation.
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseCompatibleCmdlets', '', Justification = 'ScheduledTasks is a Windows module available to Windows PowerShell 5.1 and PowerShell 7 on Windows; the core-6.1.0 compatibility profile does not list it.')]
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$UserName,
+        [Parameter(Mandatory = $true)][string]$OutputDir,
+        [ValidateSet('daily', 'logon')][string]$Schedule = 'daily',
+        [string]$Time = '10:00'
+    )
+    $taskName = Get-DevBoxDriftTaskName -BaseName $BaseName
+    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail 'the ScheduledTasks module is not available: task not registered'
+        return $false
+    }
+    $outFile = Join-Path $OutputDir ('devbox-check-' + $BaseName + '.json')
+    $errFile = Join-Path $OutputDir ('devbox-check-' + $BaseName + '.err')
+    try {
+        $cmd = Get-DevBoxDriftTaskCommand -Name $Name -UserName $UserName -OutputFile $outFile -ErrorFile $errFile
+        $at = [datetime]::ParseExact($Time, 'HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('not registered: ' + $_.Exception.Message)
+        return $false
+    }
+    $when = 'at logon'
+    if ($Schedule -eq 'daily') { $when = 'daily at ' + $Time }
+    if (-not $PSCmdlet.ShouldProcess($taskName, ('Register the scheduled task running devbox check --json in ' + $Name + ' ' + $when + ', output ' + $outFile))) { return $false }
+    try {
+        if (-not (Test-Path -LiteralPath $OutputDir -PathType Container)) { $null = New-Item -ItemType Directory -Path $OutputDir -Force }
+        $userId = Get-DevBoxCurrentUserId
+        $action = New-ScheduledTaskAction -Execute $cmd.Execute -Argument $cmd.Argument
+        if ($Schedule -eq 'logon') { $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId }
+        else { $trigger = New-ScheduledTaskTrigger -Daily -At $at }
+        $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+        $taskSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
+        $null = Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $taskSettings -Description ('DevBox isolation drift check (devbox check --json in ' + $Name + '), written to ' + $outFile) -Force -ErrorAction Stop
+    }
+    catch {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('could not be registered: ' + $_.Exception.Message)
+        return $false
+    }
+    Add-DevBoxResult -Name 'Drift check task' -Status Ok -Detail ($taskName + ': devbox check --json in ' + $Name + ' as ' + $UserName + ', ' + $when + ', output ' + $outFile)
+    return $true
+}
+
+function Unregister-DevBoxDriftCheckTask {
+    <#
+    .SYNOPSIS
+        Removes the drift check task of a base name. With -Name, only when the task targets that
+        distribution (an uninstalled old version does not remove the task of the current one).
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseCompatibleCmdlets', '', Justification = 'ScheduledTasks is a Windows module available to Windows PowerShell 5.1 and PowerShell 7 on Windows; the core-6.1.0 compatibility profile does not list it.')]
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseName,
+        [string]$Name
+    )
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $false }
+    $taskName = Get-DevBoxDriftTaskName -BaseName $BaseName
+    $task = @(Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue) | Select-Object -First 1
+    if (-not $task) { return $false }
+    if ($Name) {
+        $arguments = @(foreach ($a in @($task.Actions)) { [string]$a.Arguments }) -join ' '
+        if ($arguments -notlike ('* -d ' + $Name + ' *')) { return $false }
+    }
+    if (-not $PSCmdlet.ShouldProcess($taskName, 'Unregister the drift check scheduled task')) { return $false }
+    try { Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop }
+    catch {
+        Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('could not be removed: ' + $_.Exception.Message)
+        return $false
+    }
+    Add-DevBoxResult -Name 'Drift check task' -Status Ok -Detail ($taskName + ' removed')
+    return $true
+}
+
+# ---------------------------------------------------------------------------------------------
 # Self-test (#26)
 # ---------------------------------------------------------------------------------------------
 function ConvertFrom-DevBoxSelfTestOutput {
@@ -1948,6 +2703,7 @@ function Invoke-DevBoxInstaller {
         [string]$UserName,
         [securestring]$ApiKey,
         [switch]$RequireSignature,
+        [switch]$SkipSignatureCheck,
         [switch]$ConfigOnly,
         [switch]$Uninstall,
         [switch]$Migrate,
@@ -1966,10 +2722,37 @@ function Invoke-DevBoxInstaller {
     if (-not $ConfigDir) { $ConfigDir = Join-Path $BundleDir 'config' }
     $schemaDir = Join-Path $BundleDir 'schemas'
     $devboxJson = Join-Path $ConfigDir 'devbox.json'
+
+    # Bundle seal (#54) first: nothing under config/ is read before the seal is verified.
+    if ($SkipSignatureCheck) {
+        if ($RequireSignature) {
+            Add-DevBoxResult -Name 'Signature check' -Status Error -Detail '-RequireSignature and -SkipSignatureCheck cannot be used together'
+            $null = Write-DevBoxSummary
+            return 2
+        }
+        Add-DevBoxResult -Name 'Signature check' -Status Warn -Detail ('SKIPPED with -SkipSignatureCheck by ' + [Environment]::UserDomainName + '\' + [Environment]::UserName + ': the seal signature and the image signature are not verified')
+    }
+    Write-DevBoxLog -Message 'Verifying the bundle seal' -Level Step
+    $sealWsl = $null
+    if ($WslFile -and (Test-Path -LiteralPath $WslFile -PathType Leaf)) { $sealWsl = (Resolve-Path -LiteralPath $WslFile).ProviderPath }
+    $sealOk = $true
+    foreach ($r in (Test-DevBoxSeal -BundleDir $BundleDir -ConfigDir $ConfigDir -WslFile $sealWsl -AllowMissingImage:($mode -ne 'Install') -SkipSignatureCheck:$SkipSignatureCheck)) {
+        Add-DevBoxResult -Name $r.Name -Status $r.Status -Detail $r.Detail
+        if ($r.Status -eq 'Error') { $sealOk = $false }
+    }
+    if (-not $sealOk) {
+        $null = Write-DevBoxSummary -Title 'Bundle seal verification failed: config/ was not read, nothing was changed'
+        return 2
+    }
+
     $config = $null
     if (Test-Path -LiteralPath $devboxJson -PathType Leaf) {
         try { $config = Read-DevBoxJsonFile -Path $devboxJson }
         catch { Add-DevBoxResult -Name 'devbox.json' -Status Error -Detail $_.Exception.Message }
+    }
+    $verification = Get-JsonProperty -Object $config -Name 'verification'
+    if ($null -ne (Get-JsonProperty -Object $verification -Name 'requireSignature')) {
+        Write-DevBoxLog -Message 'devbox.json: verification.requireSignature is deprecated and ignored; signatures are always verified (only -SkipSignatureCheck skips them)' -Level Info
     }
 
     if ($Uninstall) {
@@ -1982,6 +2765,7 @@ function Invoke-DevBoxInstaller {
             return 1
         }
         $done = Uninstall-DevBoxDistro -Name $name -Force:$Force
+        if ($done) { $null = Unregister-DevBoxDriftCheckTask -BaseName $settings.BaseName -Name $name }
         $null = Write-DevBoxSummary
         if ($done -or $whatIf) { return 0 }
         return 1
@@ -2027,12 +2811,21 @@ function Invoke-DevBoxInstaller {
         return 2
     }
 
+    # .wslconfig is shared by every distro of the user: only touched when IT opts in (#55).
+    $manageWslConfig = ($settings.WslConfigManaged -and -not $NoWslConfig)
+
     # Pre-checks (#21).
     Write-DevBoxLog -Message 'Checking this computer' -Level Step
-    $preOk = Test-DevBoxPrerequisite -ScriptPath $ScriptPath -NetworkingMode ([string]$settings.WslConfig['networkingMode'])
+    $networkingMode = ''
+    if ($manageWslConfig) { $networkingMode = [string]$settings.WslConfig['networkingMode'] }
+    $preOk = Test-DevBoxPrerequisite -ScriptPath $ScriptPath -NetworkingMode $networkingMode
     if (-not $preOk) {
         $null = Write-DevBoxSummary -Title 'Pre-checks failed: nothing was changed'
         return 2
+    }
+    if (-not $Migrate) {
+        # Host controls for restricted environments (#55): warnings only, never blocking.
+        $null = Test-DevBoxHostHardening
     }
 
     $existing = @(Get-WslDistribution)
@@ -2070,7 +2863,7 @@ function Invoke-DevBoxInstaller {
             Add-DevBoxResult -Name ('SHA-256 ' + $r.File) -Status $r.Status -Detail $r.Detail
             if ($r.Status -eq 'Error') { $bundleOk = $false }
         }
-        $sig = Test-BundleSignature -BundleDir $BundleDir -WslFile $wsl -Verification $settings.Verification -RequireSignature:($RequireSignature -or $settings.RequireSignature)
+        $sig = Test-BundleSignature -BundleDir $BundleDir -WslFile $wsl -Verification $settings.Verification -SkipSignatureCheck:$SkipSignatureCheck
         Add-DevBoxResult -Name 'Signature' -Status $sig.Status -Detail $sig.Detail
         if ($sig.Status -eq 'Error') { $bundleOk = $false }
         if (-not $bundleOk) {
@@ -2095,17 +2888,22 @@ function Invoke-DevBoxInstaller {
 
     # .wslconfig (#30).
     $wslConfigPath = Join-Path (Get-DevBoxHomeDirectory) '.wslconfig'
-    if ($settings.WslConfigManaged -and -not $NoWslConfig) {
+    if ($manageWslConfig) {
         $null = Set-WslConfig -Path $wslConfigPath -Settings $settings.WslConfig
+    }
+    else {
+        Write-DevBoxLog -Message ('.wslconfig left untouched (wslconfig.manage is false or -NoWslConfig): ' + $wslConfigPath) -Level Info
     }
 
     # Default user (#25) before the config so that ~/.m2 of that user is populated.
+    $defaultUser = $null
     if ($isNew) {
         $user = $settings.UserName
         if (-not $user -and $oldUser -and $oldUser -ne 'root') { $user = $oldUser }
         if (-not $user) { $user = ConvertTo-DevBoxUserName -Name ([string]$env:USERNAME) }
         Write-DevBoxLog -Message ('Creating the default user ' + $user) -Level Step
         $created = Invoke-DevBoxCreateUser -Name $name -UserName $user
+        $defaultUser = $user
         if (-not $created -and -not $whatIf) {
             $null = Write-DevBoxSummary -Title 'User creation failed'
             return 1
@@ -2132,6 +2930,20 @@ function Invoke-DevBoxInstaller {
     else {
         Write-DevBoxLog -Message ('What if: store the LLM API key with devbox set-secret ' + $settings.SecretName + ' (asked interactively if not given)') -Level Info
     }
+
+    # Scheduled drift check (#61): opt-in; turning it off removes the task.
+    if ($settings.DriftCheck.Enabled) {
+        if (-not $defaultUser) { $defaultUser = Get-DevBoxDefaultUser -Name $name }
+        if (-not $defaultUser -or $defaultUser -eq 'root') {
+            Add-DevBoxResult -Name 'Drift check task' -Status Warn -Detail ('not registered: the default user of ' + $name + ' is unknown or root')
+        }
+        else {
+            $null = Register-DevBoxDriftCheckTask -BaseName $settings.BaseName -Name $name -UserName $defaultUser -OutputDir $settings.DriftCheck.OutputDir -Schedule $settings.DriftCheck.Schedule -Time $settings.DriftCheck.Time
+        }
+    }
+    else {
+        $null = Unregister-DevBoxDriftCheckTask -BaseName $settings.BaseName
+    }
     Stop-DevBoxDistro -Name $name
 
     # Upgrade migration (#41).
@@ -2150,7 +2962,7 @@ function Invoke-DevBoxInstaller {
     if (-not $SkipSelfTest -and $settings.SelfTest -and -not $whatIf) {
         Write-DevBoxLog -Message 'Self-test' -Level Step
         $wslSettings = $null
-        if ($settings.WslConfigManaged -and -not $NoWslConfig) { $wslSettings = $settings.WslConfig }
+        if ($manageWslConfig) { $wslSettings = $settings.WslConfig }
         $testOk = Invoke-DevBoxSelfTest -Name $name -ExpectedVersion $bundleVersion -WslConfigSettings $wslSettings -WslConfigPath $wslConfigPath
     }
     $allOk = Write-DevBoxSummary
