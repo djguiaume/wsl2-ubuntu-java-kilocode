@@ -75,8 +75,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "requireSignature": { "type": "boolean", "default": false },
-        "certificateIdentityRegexp": { "type": "string", "minLength": 1 },
+        "requireSignature": { "type": "boolean", "description": "Deprecated and ignored: the seal and the image signature are always verified; only Install-DevBox.ps1 -SkipSignatureCheck skips them." },
+        "certificateIdentityRegexp": { "type": "string", "minLength": 1, "description": "Expected cosign signer. Default: the release workflow of djguiaume/wsl2-ubuntu-java-kilocode on a v* tag." },
         "certificateOidcIssuer": { "type": "string", "pattern": "^https://" },
         "trustedRoot": { "type": "string" },
         "offline": { "type": "boolean", "default": false }

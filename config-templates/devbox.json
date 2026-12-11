@@ -26,8 +26,7 @@
     "promptForApiKey": true
   },
   "verification": {
-    "requireSignature": false,
-    "certificateIdentityRegexp": "^https://github\\.com/djguiaume/wsl2-ubuntu-java-kilocode/\\.github/workflows/release\\.ya?ml@refs/tags/v.+$",
+    "certificateIdentityRegexp": "^https://github\\.com/djguiaume/wsl2-ubuntu-java-kilocode/\\.github/workflows/release\\.yml@refs/tags/v.+$",
     "certificateOidcIssuer": "https://token.actions.githubusercontent.com",
     "trustedRoot": "",
     "offline": false

@@ -9,7 +9,7 @@ Overview:
 2. Fill in the `config/` folder once for the whole team (section 2) and optionally add IDE
    payloads in `ide/` (section 3).
 3. Re-sign the installer with your Authenticode certificate if your execution policy requires it,
-   and regenerate `SHA256SUMS` (section 4).
+   and **seal** the bundle with `Seal-DevBoxBundle.ps1` (section 4).
 4. Distribute the bundle; apply the host policies (sections 5 and 6).
 5. Monitor drift from your management tooling (section 7).
 
@@ -18,6 +18,8 @@ Overview:
 ```
 devbox-bundle-<version>/
   Install-DevBox.ps1, DevBox.psm1   # installer (sign both)
+  Seal-DevBoxBundle.ps1             # seals the prepared bundle (section 4)
+  devbox-seal.psd1                  # written and signed by Seal-DevBoxBundle.ps1
   toolbox-wsl-<version>.wsl         # the image (never modify)
   toolbox-wsl-<version>.wsl.sigstore.json
   SHA256SUMS
@@ -29,7 +31,7 @@ devbox-bundle-<version>/
     kilo/kilo.jsonc
     kilo/rules/*.md
   ide/                              # optional, pre-seeded IDE payloads (section 3)
-  cosign.exe                        # optional, you add it to verify the signature at install time
+  cosign.exe                        # you add it: the image signature is verified at install time
 ```
 
 The installer validates `config/` before touching anything, then streams `config/` and `ide/` as a
@@ -49,10 +51,10 @@ Before changing anything, verify the downloaded `devbox-bundle-<version>.zip` an
 
 Exact commands, and the offline variant with a saved Sigstore trusted root: [signing.md](signing.md).
 
-At install time, the installer always checks the `.wsl` image against `SHA256SUMS`; it also runs
-`cosign verify-blob` when `cosign.exe` is in the bundle folder or in `PATH`. To make the signature
-check mandatory, set `verification.requireSignature` to `true` in `devbox.json` and ship
-`cosign.exe` (and, for machines without internet, `trustedRoot` + `offline`, see below).
+At install time the installer fails closed: it verifies the bundle seal (section 4) before it
+reads `config/`, checks the `.wsl` image against `SHA256SUMS` and runs `cosign verify-blob` on it.
+Ship `cosign.exe` (and, for machines without internet, `trustedRoot` + `offline`, see below).
+Only `Install-DevBox.ps1 -SkipSignatureCheck` skips the signature checks; it is logged.
 
 ## 2. The `config/` folder
 
@@ -80,7 +82,7 @@ Decisions to take:
 | `proxy.http` / `https` / `noProxy` | Fill in when the distro must use an explicit proxy. Applied to `/etc/environment`, `/etc/profile.d/devbox-proxy.sh` and apt. Put the LLM gateway, the repository manager and other internal hosts in `noProxy` if they are reached directly. Leave empty if `wslconfig.autoProxy` (Windows proxy settings mirrored into WSL) is enough. Maven does **not** read these variables: configure its `<proxy>` in `maven/settings.xml`. |
 | `wslconfig.*` | Keep the defaults (`mirrored`, `dnsTunneling`, `autoProxy`, `guiApplications: false`). If your host policy sets `DefaultNetworkingMode` and locks it, the policy wins. Set `manage: false` if you manage `.wslconfig` yourself. |
 | `llm.*` | Keep `apiKeySecretName: llm-api-key` (it must match the `{file:...}` path in `kilo.jsonc`). `apiKeyEnvVar` lets a software distribution tool pass the key non-interactively. |
-| `verification.*` | `requireSignature: true` once `cosign.exe` is shipped. For offline machines put a Sigstore `trusted_root.json` in the bundle, set `trustedRoot` to its relative path and `offline: true`. If you fork the repository, change `certificateIdentityRegexp`. |
+| `verification.*` | Ship `cosign.exe`: the signature check is mandatory (`requireSignature` is ignored). For offline machines put a Sigstore `trusted_root.json` in the bundle, set `trustedRoot` to its relative path and `offline: true`. If you rebuild from a fork, set `certificateIdentityRegexp` to your repository (the default accepts only this repository's release workflow). |
 | `selftest.enabled` | Keep `true`: the self-test at the end of the install catches most configuration errors. |
 
 ### 2.2 `certs/`: CA certificates
@@ -208,16 +210,29 @@ Background and alternatives: [poc/vscode.md](poc/vscode.md).
 Disk budget per user: about 1.1 GB for VS Code (server + Kilo extension), about 2 GB for a
 JetBrains backend.
 
-## 4. Re-sign the installer and regenerate `SHA256SUMS`
+## 4. Re-sign the installer and seal the bundle
 
 Under `AllSigned` (or `RemoteSigned` with a downloaded zip) Windows only runs scripts signed by a
-trusted publisher. Sign **both** `Install-DevBox.ps1` and `DevBox.psm1` after your last change,
-with a timestamp, then regenerate `SHA256SUMS` and deploy your certificate to *Trusted
-Publishers* on developer machines. Step-by-step: [signing.md](signing.md#re-signing-install-devboxps1-with-a-company-authenticode-certificate).
+trusted publisher. Sign `Install-DevBox.ps1`, `DevBox.psm1` and `Seal-DevBoxBundle.ps1` after your
+last change, with a timestamp, and deploy your certificate to *Trusted Publishers* on developer
+machines. Step-by-step: [signing.md](signing.md#re-signing-install-devboxps1-with-a-company-authenticode-certificate).
 
-The installer reports a changed `*.ps1`/`*.psm1` hash only as a warning ("expected if IT
-re-signed the script"); the `.wsl` image and the schemas must match `SHA256SUMS` exactly. The
-`.wsl` is never modified, so its cosign signature stays valid.
+A `*.ps1`/`*.psm1` whose hash differs from the release `SHA256SUMS` is accepted only when it
+carries a valid Authenticode signature; otherwise the installation stops. The `.wsl` image and the
+schemas must match `SHA256SUMS` exactly. The `.wsl` is never modified, so its cosign signature
+stays valid.
+
+Then, once `config/` and `ide/` are final, **seal** the bundle:
+
+```powershell
+.\Seal-DevBoxBundle.ps1 -SignScripts -TimestampServer <your timestamp URL>
+```
+
+It writes `devbox-seal.psd1` (SHA-256 of every file of the bundle, including `config/` and `ide/`)
+and signs it with your code signing certificate. The installer refuses to read `config/` when the
+seal is missing, unsigned, signed by a certificate that is not in *Trusted Publishers*, or when any
+file was changed, removed or added after sealing. Re-seal after every change of `config/`. Details
+and the hardware-token variant (`-NoSign`, then `signtool`): [signing.md](signing.md#seal-the-bundle).
 
 ## 5. Distribute
 
@@ -289,8 +304,9 @@ Defender for Endpoint hunting ideas for the same baseline are in
 
 ## 8. Updating
 
-- New release: verify, copy your `config/` (and `ide/`) into the new bundle, re-sign, distribute.
+- New release: verify, copy your `config/` (and `ide/`) into the new bundle, re-sign, seal,
+  distribute.
   The installer upgrades side by side and migrates home directories ([upgrade.md](upgrade.md)).
-- Configuration-only change: ship the same bundle with the new `config/`; users (or your tooling)
-  run `.\Install-DevBox.ps1 -ConfigOnly`.
+- Configuration-only change: ship the same bundle with the new `config/`, sealed again; users (or
+  your tooling) run `.\Install-DevBox.ps1 -ConfigOnly`.
 - Supported versions and security fix timelines: [support-policy.md](support-policy.md).

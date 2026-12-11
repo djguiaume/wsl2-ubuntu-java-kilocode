@@ -79,8 +79,9 @@ Pull by digest (shown in the release notes) rather than by tag in automated syst
 Machines in restricted enterprise environments often cannot reach Sigstore or GitHub. Two options:
 
 - Verify once on a connected machine (or in the internal artifact-import pipeline) with the
-  commands above, then rely on `SHA256SUMS` inside the bundle, which `Install-DevBox.ps1` checks
-  before installing.
+  commands above, then [seal the bundle](#seal-the-bundle). `Install-DevBox.ps1` still runs
+  `cosign verify-blob` at install time, so ship `cosign.exe` and a saved trusted root
+  (`verification.trustedRoot`, `verification.offline: true` in `devbox.json`).
 - Verify offline: on a connected machine, save the Sigstore trusted root
   (`gh attestation trusted-root > trusted_root.jsonl`) and the attestation
   (`gh attestation download devbox-bundle-1.2.3.zip --repo OWNER/REPO`, which writes
@@ -118,8 +119,10 @@ files), Windows only runs scripts signed by a publisher it trusts.
      Get-AuthenticodeSignature | Format-Table Status, SignerCertificate, Path -AutoSize
    ```
 
-   Every `Status` must be `Valid`.
-5. Update `SHA256SUMS` inside the bundle folder, since the signed files changed:
+   Every `Status` must be `Valid`. The installer accepts a `*.ps1`/`*.psm1` whose hash differs
+   from the release `SHA256SUMS` only when it carries a valid Authenticode signature; an unsigned
+   modified script stops the installation.
+5. Optionally update `SHA256SUMS` inside the bundle folder, since the signed files changed:
 
    ```powershell
    Set-Location C:\devbox\devbox-bundle-1.2.3
@@ -129,8 +132,8 @@ files), Windows only runs scripts signed by a publisher it trusts.
    } | Set-Content -Encoding ascii SHA256SUMS
    ```
 
-6. Fill in `config/` (see the admin guide), zip the folder again and distribute it through your
-   usual software distribution channel. Keep the original release files and their cosign bundles
+6. Fill in `config/` (see the admin guide), [seal the bundle](#seal-the-bundle), zip the folder
+   again and distribute it through your usual software distribution channel. Keep the original release files and their cosign bundles
    as evidence of origin; the `.wsl` itself is not modified, so its cosign signature and
    provenance remain valid.
 7. Distribute the code signing certificate (or its issuing CA) to the `Trusted Publishers`
@@ -141,3 +144,49 @@ Notes:
 - Any change to a signed script invalidates its signature: sign after the last edit.
 - The `.ps1` files must keep their encoding (UTF-8 with BOM is recommended for Windows
   PowerShell 5.1) when edited before signing.
+
+## Seal the bundle
+
+`SHA256SUMS` sits in the same folder as the files it describes and does not cover `config/` or
+`ide/`, so it detects corruption, not tampering. Before distributing a prepared bundle, IT
+**seals** it: `Seal-DevBoxBundle.ps1` writes `devbox-seal.psd1`, the SHA-256 of every file of the
+bundle (the `.wsl` image, the scripts, `schemas/`, `SHA256SUMS`, the `.sigstore.json` files,
+`cosign.exe` and every file under `config/` and `ide/`), and signs it with the organisation's
+Authenticode code signing certificate. Authenticode works offline on Windows and uses the same
+certificate as the script signatures above.
+
+```powershell
+cd C:\devbox\devbox-bundle-1.2.3
+# after config/ and ide/ are final; -SignScripts also signs the .ps1/.psm1 files first
+.\Seal-DevBoxBundle.ps1 -SignScripts -TimestampServer 'http://timestamp.example.invalid'
+# certificate on a hardware token: write the manifest only, then sign it with the vendor tool
+.\Seal-DevBoxBundle.ps1 -NoSign
+signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /sha1 <thumbprint> devbox-seal.psd1
+```
+
+`-CertificateThumbprint` selects the certificate when `Cert:\CurrentUser\My` holds more than one.
+
+`Install-DevBox.ps1` verifies the seal **before it reads any file of `config/`**, in every mode
+(install, `-ConfigOnly`, `-Migrate`, `-Uninstall`), and stops with exit code 2 when:
+
+- `devbox-seal.psd1` is missing or not signed, its signature is not `Valid`, or the signer is not
+  in the **Trusted Publishers** store (`Cert:\LocalMachine\TrustedPublisher`, or the user's own
+  store). Deploy your code signing certificate there with your device management (step 7 above);
+  a certificate merely chained to a public root is not enough;
+- a listed file is missing or its SHA-256 differs, or a file was added after sealing (for example
+  a rogue CA certificate in `config/certs/` or a `cosign.exe` dropped next to the installer).
+  Installer logs (`Install-DevBox-*.log`), `desktop.ini` and `Thumbs.db` are ignored.
+
+Any later change, even to one line of `config/devbox.json`, needs a new seal. When `-ConfigDir`
+points outside the bundle, that folder must hold exactly the sealed `config/` content.
+
+The image signature is mandatory too: the installer runs `cosign verify-blob` on the `.wsl` with
+the expected signer (`verification.certificateIdentityRegexp`, by default the release workflow of
+this repository on a `v*` tag, never any repository) and stops when `cosign.exe`, the
+`.sigstore.json` or a valid signature is missing. `verification.requireSignature` in
+`devbox.json` is ignored.
+
+Break-glass: `Install-DevBox.ps1 -SkipSignatureCheck` installs from an unsealed or unsigned bundle
+and without cosign. It is written to the log and to the summary as a warning; files that differ
+from a present seal and `SHA256SUMS` mismatches still stop the installation. Do not use it in
+your normal deployment.

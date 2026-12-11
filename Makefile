@@ -89,7 +89,7 @@ bundle:
 	test -f $(WSL_FILE) || { echo "missing $(WSL_FILE): run make wsl first" >&2; exit 1; }
 	rm -rf dist/.bundle $(BUNDLE_ZIP)
 	mkdir -p dist/.bundle/$(BUNDLE_NAME)
-	cp installer/Install-DevBox.ps1 installer/DevBox.psm1 dist/.bundle/$(BUNDLE_NAME)/
+	cp installer/Install-DevBox.ps1 installer/DevBox.psm1 installer/Seal-DevBoxBundle.ps1 dist/.bundle/$(BUNDLE_NAME)/
 	cp $(WSL_FILE) dist/.bundle/$(BUNDLE_NAME)/
 	cp -R schemas dist/.bundle/$(BUNDLE_NAME)/schemas
 	cp -R config-templates dist/.bundle/$(BUNDLE_NAME)/config

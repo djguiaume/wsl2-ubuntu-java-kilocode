@@ -9,17 +9,32 @@ BeforeAll {
     Import-Module (Join-Path $InstallerDir 'DevBox.psm1') -Force
     $script:RepoRoot = $repoRoot
 
+    # A release bundle prepared by IT: image, SHA256SUMS, .sigstore.json, cosign.exe, config/ and
+    # ide/, sealed with devbox-seal.psd1 (the Authenticode signature itself is mocked).
     function Initialize-TestBundle {
-        param([string]$Version = '1.2.0')
+        param([string]$Version = '1.2.0', [scriptblock]$Prepare, [switch]$NoSeal, [switch]$NoCosign)
         $b = Join-Path $TestDrive ('bundle-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $b | Out-Null
         Copy-Item -Recurse (Join-Path $RepoRoot 'schemas') (Join-Path $b 'schemas')
         Copy-Item -Recurse (Join-Path $RepoRoot 'config-templates') (Join-Path $b 'config')
+        New-Item -ItemType Directory -Path (Join-Path $b 'ide/vscode') -Force | Out-Null
+        Set-Content -Path (Join-Path $b 'ide/vscode/vscode-server.tar.gz') -Value 'payload'
         $wsl = Join-Path $b ('toolbox-wsl-' + $Version + '.wsl')
         [System.IO.File]::WriteAllBytes($wsl, [byte[]](0..255))
+        Set-Content -Path ($wsl + '.sigstore.json') -Value '{}'
+        if (-not $NoCosign) { Set-Content -Path (Join-Path $b 'cosign.exe') -Value 'fake cosign' }
         $hash = (Get-FileHash -LiteralPath $wsl -Algorithm SHA256).Hash.ToLowerInvariant()
         Set-Content -Path (Join-Path $b 'SHA256SUMS') -Value ($hash + '  toolbox-wsl-' + $Version + '.wsl')
+        if ($Prepare) { & $Prepare $b }
+        if (-not $NoSeal) { $null = New-DevBoxSealManifest -BundleDir $b }
         return $b
+    }
+
+    function Edit-TestJsonFile {
+        param([string]$Path, [scriptblock]$Change)
+        $j = Get-Content -Raw -Path $Path | ConvertFrom-Json
+        & $Change $j
+        Set-Content -Path $Path -Value ($j | ConvertTo-Json -Depth 10)
     }
 
     # Fake wsl.exe: a list of registered distros with their version and default user.
@@ -40,7 +55,8 @@ Describe 'Invoke-DevBoxInstaller' {
         Mock -ModuleName DevBox Get-DevBoxLxssDefaultVersion { 2 }
         Mock -ModuleName DevBox Get-DevBoxHypervisorInfo { [pscustomobject]@{ HypervisorPresent = $true; FirmwareEnabled = $false } }
         Mock -ModuleName DevBox Get-DevBoxScriptSignature { [pscustomobject]@{ Status = 'NotSigned'; Signer = ''; ExecutionPolicy = 'RemoteSigned' } }
-        Mock -ModuleName DevBox Find-CosignExe { $null }
+        Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { [pscustomobject]@{ Status = 'Valid'; Signer = 'CN=Example IT'; Thumbprint = 'AB12'; TrustedPublisher = $true } }
+        Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 0; Output = @('Verified OK') } }
         Mock -ModuleName DevBox Test-DevBoxInteractive { $false }
         $script:HomeDir = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $HomeDir | Out-Null
@@ -194,11 +210,107 @@ Describe 'Invoke-DevBoxInstaller' {
         @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 0
     }
 
-    It 'stops before any change with -RequireSignature and no cosign' {
+    It 'verifies the image with cosign and the release identity of this repository by default' {
         Initialize-FakeWsl
-        $b = Initialize-TestBundle
-        Invoke-DevBoxInstaller -BundleDir $b -RequireSignature | Should -Be 2
-        @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 0
+        $b = Initialize-TestBundle -Prepare { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.verification.PSObject.Properties.Remove('certificateIdentityRegexp') } }
+        Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'id') | Should -Be 0
+        Should -Invoke -ModuleName DevBox Invoke-CosignExe -Times 1 -ParameterFilter {
+            ($ArgumentList -join ' ') -like '*--certificate-identity-regexp ^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$ *'
+        }
+    }
+
+    Context 'fail closed (#54)' {
+        It 'stops before reading config/ when the bundle is not sealed' {
+            Initialize-FakeWsl
+            Mock -ModuleName DevBox Read-DevBoxJsonFile { throw 'config must not be read' }
+            $b = Initialize-TestBundle -NoSeal
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls).Count | Should -Be 0
+            Should -Invoke -ModuleName DevBox Read-DevBoxJsonFile -Times 0
+            @(Get-DevBoxResult | Where-Object { $_.Status -eq 'Error' -and $_.Detail -like '*not sealed*' }).Count | Should -Be 1
+        }
+        It 'stops when the seal is <Case>' -ForEach @(
+            @{ Case = 'not signed'; Sig = @{ Status = 'NotSigned'; Signer = ''; Thumbprint = ''; TrustedPublisher = $false }; Expect = '*not signed*' }
+            @{ Case = 'edited after signing'; Sig = @{ Status = 'HashMismatch'; Signer = 'CN=Example IT'; Thumbprint = 'AB12'; TrustedPublisher = $true }; Expect = '*modified after it was signed*' }
+            @{ Case = 'signed by an untrusted publisher'; Sig = @{ Status = 'Valid'; Signer = 'CN=Someone'; Thumbprint = 'CD34'; TrustedPublisher = $false }; Expect = '*not in Trusted Publishers*' }
+            @{ Case = 'unverifiable (no Authenticode)'; Sig = @{ Status = 'Unknown'; Signer = ''; Thumbprint = ''; TrustedPublisher = $false }; Expect = '*status Unknown*' }
+        ) {
+            Initialize-FakeWsl
+            $script:TestSig = [pscustomobject]$Sig
+            Mock -ModuleName DevBox Get-DevBoxAuthenticodeSignature { $script:TestSig }
+            Mock -ModuleName DevBox Read-DevBoxJsonFile { throw 'config must not be read' }
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls).Count | Should -Be 0
+            Should -Invoke -ModuleName DevBox Read-DevBoxJsonFile -Times 0
+            (@(Get-DevBoxResult | Where-Object Status -EQ 'Error') | ForEach-Object { $_.Detail }) -join "`n" | Should -BeLike $Expect
+        }
+        It 'stops before reading config/ when <Case> after sealing' -ForEach @(
+            @{ Case = 'a config file was changed'; Change = { param($d) Add-Content -Path (Join-Path $d 'config/devbox.json') -Value ' ' }; Expect = 'config/devbox.json: modified after sealing*' }
+            @{ Case = 'a CA certificate was added'; Change = { param($d) Set-Content -Path (Join-Path $d 'config/certs/rogue.crt') -Value 'x' }; Expect = 'config/certs/rogue.crt: not covered by the seal*' }
+            @{ Case = 'an IDE payload was replaced'; Change = { param($d) Set-Content -Path (Join-Path $d 'ide/vscode/vscode-server.tar.gz') -Value 'evil' }; Expect = 'ide/vscode/vscode-server.tar.gz: modified after sealing*' }
+            @{ Case = 'an IDE payload was removed'; Change = { param($d) Remove-Item -Path (Join-Path $d 'ide/vscode/vscode-server.tar.gz') }; Expect = 'ide/vscode/vscode-server.tar.gz: listed in the seal but missing' }
+            @{ Case = 'the image was replaced'; Change = { param($d) [System.IO.File]::WriteAllBytes((Join-Path $d 'toolbox-wsl-1.2.0.wsl'), [byte[]](9..99)) }; Expect = 'toolbox-wsl-1.2.0.wsl: modified after sealing*' }
+            @{ Case = 'cosign.exe was replaced'; Change = { param($d) Set-Content -Path (Join-Path $d 'cosign.exe') -Value 'always exit 0' }; Expect = 'cosign.exe: modified after sealing*' }
+        ) {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle
+            & $Change $b
+            Mock -ModuleName DevBox Read-DevBoxJsonFile { throw 'config must not be read' }
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls).Count | Should -Be 0
+            Should -Invoke -ModuleName DevBox Read-DevBoxJsonFile -Times 0
+            @(Get-DevBoxResult | Where-Object { $_.Status -eq 'Error' -and $_.Detail -like $Expect }).Count | Should -Be 1
+        }
+        It 'still refuses a changed file with -SkipSignatureCheck when a seal is present' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle
+            Add-Content -Path (Join-Path $b 'config/devbox.json') -Value ' '
+            Invoke-DevBoxInstaller -BundleDir $b -SkipSignatureCheck | Should -Be 2
+            @($FakeWsl.Calls).Count | Should -Be 0
+        }
+        It 'refuses -ConfigOnly from an unsealed bundle' {
+            Initialize-FakeWsl -Distros @{ 'DevBox-1.0.0' = @{ Version = '1.0.0'; User = 'jdoe' } }
+            $b = Initialize-TestBundle -NoSeal
+            Invoke-DevBoxInstaller -BundleDir $b -ConfigOnly -SkipSelfTest | Should -Be 2
+            @($FakeWsl.Stdin).Count | Should -Be 0
+        }
+        It 'stops before any change when cosign is missing, even with verification.requireSignature=false' {
+            Initialize-FakeWsl
+            Mock -ModuleName DevBox Find-CosignExe { $null }
+            $b = Initialize-TestBundle -NoCosign -Prepare { param($d) Edit-TestJsonFile -Path (Join-Path $d 'config/devbox.json') -Change { param($j) $j.verification | Add-Member -NotePropertyName requireSignature -NotePropertyValue $false -Force } }
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 0
+            @(Get-DevBoxResult | Where-Object { $_.Name -eq 'Signature' -and $_.Status -eq 'Error' }).Count | Should -Be 1
+        }
+        It 'stops before any change when the .sigstore.json bundle is missing' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle -Prepare { param($d) Remove-Item -Path (Join-Path $d 'toolbox-wsl-1.2.0.wsl.sigstore.json') }
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 0
+        }
+        It 'stops before any change when cosign rejects the image' {
+            Initialize-FakeWsl
+            Mock -ModuleName DevBox Invoke-CosignExe { [pscustomobject]@{ ExitCode = 1; Output = @('error: none of the expected identities matched') } } -ParameterFilter { $ArgumentList[0] -eq 'verify-blob' }
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b | Should -Be 2
+            @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 0
+        }
+        It 'installs an unsealed bundle without cosign only with -SkipSignatureCheck, and logs it' {
+            Initialize-FakeWsl
+            Mock -ModuleName DevBox Find-CosignExe { $null }
+            $b = Initialize-TestBundle -NoSeal -NoCosign
+            Invoke-DevBoxInstaller -BundleDir $b -InstallDir (Join-Path $TestDrive 'skip-sig') -SkipSignatureCheck | Should -Be 0
+            @($FakeWsl.Calls | Where-Object { $_ -like '--install*' }).Count | Should -Be 1
+            @(Get-DevBoxResult | Where-Object { $_.Status -eq 'Warn' -and $_.Detail -like 'SKIPPED with -SkipSignatureCheck*' }).Count | Should -Be 1
+            Get-Content -Raw (Get-DevBoxLogPath) | Should -BeLike '*SKIPPED with -SkipSignatureCheck*'
+        }
+        It 'refuses -RequireSignature together with -SkipSignatureCheck' {
+            Initialize-FakeWsl
+            $b = Initialize-TestBundle
+            Invoke-DevBoxInstaller -BundleDir $b -RequireSignature -SkipSignatureCheck | Should -Be 2
+            @($FakeWsl.Calls).Count | Should -Be 0
+        }
     }
 
     It 'stops when the pre-checks fail' {
@@ -213,10 +325,19 @@ Describe 'Invoke-DevBoxInstaller' {
 Describe 'Install-DevBox.ps1' {
     It 'exposes the documented parameters' {
         $cmd = Get-Command (Join-Path $InstallerDir 'Install-DevBox.ps1')
-        foreach ($p in @('WhatIf', 'Confirm', 'ConfigOnly', 'Uninstall', 'Migrate', 'From', 'ApiKey', 'RequireSignature', 'DistroName', 'SkipMigration', 'Force')) {
+        foreach ($p in @('WhatIf', 'Confirm', 'ConfigOnly', 'Uninstall', 'Migrate', 'From', 'ApiKey', 'RequireSignature', 'SkipSignatureCheck', 'DistroName', 'SkipMigration', 'Force')) {
             $cmd.Parameters.ContainsKey($p) | Should -BeTrue -Because $p
         }
         $cmd.Parameters['ApiKey'].ParameterType | Should -Be ([securestring])
+        foreach ($set in @('Install', 'ConfigOnly', 'Uninstall', 'Migrate')) {
+            @($cmd.ParameterSets | Where-Object Name -EQ $set).Parameters.Name | Should -Contain 'SkipSignatureCheck' -Because $set
+        }
+    }
+    It 'Seal-DevBoxBundle.ps1 exposes the documented parameters' {
+        $cmd = Get-Command (Join-Path $InstallerDir 'Seal-DevBoxBundle.ps1')
+        foreach ($p in @('BundleDir', 'CertificateThumbprint', 'TimestampServer', 'SignScripts', 'NoSign', 'WhatIf')) {
+            $cmd.Parameters.ContainsKey($p) | Should -BeTrue -Because $p
+        }
     }
     It 'contains only ASCII characters (Windows PowerShell 5.1 reads BOM-less files as ANSI)' {
         foreach ($f in @(Get-ChildItem -Path $InstallerDir -Recurse -Include '*.ps1', '*.psm1', '*.psd1')) {

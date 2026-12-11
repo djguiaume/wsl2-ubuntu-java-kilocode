@@ -6,9 +6,12 @@
 .DESCRIPTION
     Reads the toolbox-wsl-<version>.wsl image, SHA256SUMS, schemas/ and config/ from its own folder
     (the install bundle), then:
+      0. verifies the bundle seal (devbox-seal.psd1, Authenticode-signed by IT with
+         Seal-DevBoxBundle.ps1) before reading any configuration: every file of the bundle,
+         including config/ and ide/, must match it,
       1. validates config/ (JSON/JSONC against schemas/, Maven XML, PEM certificates),
       2. checks the computer (Windows build, WSL >= 2.4.4, WSL 2 default, virtualization, signature),
-      3. verifies the image (SHA-256, cosign bundle when cosign.exe is available),
+      3. verifies the image (SHA256SUMS and the mandatory cosign signature),
       4. installs it with "wsl --install --from-file" (fallback "wsl --import"), or upgrades side by
          side under a versioned name and migrates the home directory,
       5. merges the [wsl2] keys into %UserProfile%\.wslconfig (with a backup),
@@ -35,7 +38,11 @@
     LLM API key as a SecureString. Default: the environment variable named in devbox.json
     (llm.apiKeyEnvVar, DEVBOX_LLM_API_KEY), else an interactive hidden prompt.
 .PARAMETER RequireSignature
-    Fail when the cosign signature of the image cannot be verified.
+    Kept for compatibility: signature verification is always required now.
+.PARAMETER SkipSignatureCheck
+    Do not fail when the bundle seal is missing or unsigned, or when the cosign signature of the
+    image cannot be verified. Logged as a warning. Files that differ from a present seal, and
+    SHA256SUMS mismatches, still stop the installation. For tests and break-glass use only.
 .PARAMETER ConfigOnly
     Re-apply config/ and the API key to the installed distro; do not install anything.
 .PARAMETER Uninstall
@@ -75,6 +82,7 @@ param(
     [Parameter(ParameterSetName = 'Install')][string]$UserName,
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'ConfigOnly')][securestring]$ApiKey,
     [Parameter(ParameterSetName = 'Install')][switch]$RequireSignature,
+    [switch]$SkipSignatureCheck,
     [Parameter(ParameterSetName = 'ConfigOnly', Mandatory = $true)][switch]$ConfigOnly,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory = $true)][switch]$Uninstall,
     [Parameter(ParameterSetName = 'Migrate', Mandatory = $true)][switch]$Migrate,

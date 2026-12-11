@@ -27,7 +27,7 @@ key has the default shown. Unknown keys are rejected so that typos are caught be
   "proxy": { "http": "", "https": "", "noProxy": "localhost,127.0.0.1,::1" },
   "wslconfig": { "manage": true, "networkingMode": "mirrored", "dnsTunneling": true, "autoProxy": true, "guiApplications": false },
   "llm": { "apiKeySecretName": "llm-api-key", "apiKeyEnvVar": "DEVBOX_LLM_API_KEY", "promptForApiKey": true },
-  "verification": { "requireSignature": false, "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false },
+  "verification": { "certificateIdentityRegexp": "...", "certificateOidcIssuer": "https://token.actions.githubusercontent.com", "trustedRoot": "", "offline": false },
   "selftest": { "enabled": true }
 }
 ```
@@ -88,17 +88,22 @@ The key never appears on a command line: it is sent to `devbox set-secret` on st
 
 ### `verification`
 
-The `.wsl` image is always checked against `SHA256SUMS`. These keys control the cosign
-(Sigstore keyless) check of `<image>.sigstore.json`, done when `cosign.exe` is in the bundle folder
-or in `PATH`.
+Verification fails closed (#54). Before it reads this file, the installer checks the bundle seal
+`devbox-seal.psd1` written and Authenticode-signed by IT with `Seal-DevBoxBundle.ps1` (every file
+of the bundle, including `config/` and `ide/`, must match it; see
+[docs/signing.md](../docs/signing.md#seal-the-bundle)). It then checks the `.wsl` image against
+`SHA256SUMS` and verifies its cosign (Sigstore keyless) signature `<image>.sigstore.json`. A missing
+seal, `cosign.exe` or `.sigstore.json` stops the installation; only the command-line switch
+`Install-DevBox.ps1 -SkipSignatureCheck` (logged) skips the signature checks. Nothing in this file
+can weaken them.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `requireSignature` | `false` | `true` makes a missing cosign or bundle fatal (same as `-RequireSignature`). A failed verification is always fatal. |
-| `certificateIdentityRegexp` | release workflow of this repository on a `v*` tag | Expected signer identity (`--certificate-identity-regexp`). |
+| `certificateIdentityRegexp` | `^https://github\.com/djguiaume/wsl2-ubuntu-java-kilocode/\.github/workflows/release\.yml@refs/tags/v.+$` | Expected signer identity (`--certificate-identity-regexp`). The default is the release workflow of this repository on a `v*` tag; if you rebuild from a fork or an internal mirror, set your own repository here. |
 | `certificateOidcIssuer` | `https://token.actions.githubusercontent.com` | Expected OIDC issuer. |
 | `trustedRoot` | `""` | Path (relative to the bundle) of a Sigstore `trusted_root.json` for machines without internet access (`--trusted-root`). |
 | `offline` | `false` | Pass `--offline` to cosign (verify with the material in the bundle only). |
+| `requireSignature` | (none) | Deprecated and ignored: signatures are always required. Still accepted so that older files stay valid. |
 
 ### `selftest`
 
